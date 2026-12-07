@@ -80,6 +80,7 @@ const I = {
   out: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5v3.5H3V5h3.5"/></svg>',
   pin: '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M10 1.5 14.5 6l-1.6.6-2.8 2.8.3 3.1-1.1 1.1-2.6-2.6L3 14.7l-.7-.7 3.7-3.7-2.6-2.6L4.5 6.6l3.1.3 2.8-2.8z"/></svg>',
   expand: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>',
+  wide: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2.5h3.5V6M13.5 2.5 9.5 6.5M6 13.5H2.5V10M2.5 13.5l4-4"/></svg>',
   play: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2v9.6L13 8z"/></svg>',
   up: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 10 4-4 4 4"/></svg>',
   down: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4"/></svg>',
@@ -105,7 +106,7 @@ const S = {
   sel: null as string | null, inboxQ: "",
   lane: 0, adding: null as number | null,
   baseView: "", baseQ: "",
-  reportSel: null as string | null, reportQ: "", reportPill: "All", mReport: "list" as "list" | "preview",
+  reportSel: null as string | null, reportQ: "", reportPill: "All", mReport: "list" as "list" | "preview", reportWide: false,
   dialog: null as string | null, sheet: false, drawer: false, outline: false,
   capDest: { kind: "note" } as CapDest,
   folders: store.get<Record<string, boolean>>("folders", {}),
@@ -304,7 +305,12 @@ function route() {
   if (r.view === "inbox" && r.q.get("sel")) S.sel = r.q.get("sel");
   if (r.view === "kanban" && r.q.get("lane")) { const i = laneNames().findIndex((l) => l.toLowerCase() === r.q.get("lane")!.toLowerCase()); if (i >= 0) S.lane = i; }
   if (r.view === "base" && r.q.get("view")) S.baseView = r.q.get("view")!;
-  if (r.view === "reports" && r.q.get("r")) { S.reportSel = r.q.get("r"); S.mReport = "preview"; }
+  if (r.view === "reports") {
+    if (r.q.get("r")) { S.reportSel = r.q.get("r"); S.mReport = "preview"; }
+    S.reportWide = r.q.get("wide") === "1";
+  } else {
+    S.reportWide = false;
+  }
   if (changed) S.outline = false;
   render(changed);
   closeAll(true);
@@ -316,7 +322,7 @@ function route() {
 /* ---------- render ---------- */
 function render(anim = false) {
   const app = $("#app")!;
-  app.className = "app v-" + S.view + (app.classList.contains("collapsed") ? " collapsed" : "") + (S.drawer ? " m-sb" : "");
+  app.className = "app v-" + S.view + (app.classList.contains("collapsed") ? " collapsed" : "") + (S.drawer ? " m-sb" : "") + (S.view === "reports" && S.reportWide ? " r-wide" : "");
   renderSidebar(); renderTabbar();
   const fn = { editor: vEditor, kanban: vKanban, base: vBase, reports: vReports, inbox: vInbox }[S.view];
   const [top, body] = fn();
@@ -1092,6 +1098,11 @@ function reportItems() {
   const list = filteredReports();
   return list.map((x) => `<button class="ritem${x.id === S.reportSel && !isM() ? " on" : ""}" data-report="${esc(x.id)}"><div class="rt">${esc(x.title)}${S.pins.has(x.id) ? `<span style="color:var(--ter)">${I.pin}</span>` : ""}</div><div class="rm"><span>${esc(x.root_label)}</span><span>·</span><span>${ago(x.mtime)}</span></div></button>`).join("") || `<div class="sw-empty">No reports match</div>`;
 }
+function setReportWide(on: boolean) {
+  S.reportWide = on;
+  $("#app")!.classList.toggle("r-wide", on && S.view === "reports");
+  setQ("wide", on ? "1" : null);
+}
 function vReports(): [string, string] {
   if (!S.reportsLoaded) return [`${expandBtn}<span class="title">Reports</span>`, `<div class="boot">Loading…</div>`];
   if (!S.reportSel || !S.reports.some((r) => r.id === S.reportSel)) S.reportSel = S.reports[0]?.id ?? null;
@@ -1101,11 +1112,14 @@ function vReports(): [string, string] {
       <div class="rpills">${["All", "Pinned", "24h"].map((p) => `<button data-rpill="${p}" class="${p === S.reportPill ? "on" : ""}">${p}</button>`).join("")}</div>
       <div class="ritems" id="ritems">${reportItems()}</div></div>`;
   const prev = r
-    ? `<div class="rprev"><div class="rbar"><span class="mono path desk-only">${esc(r.rel_path)}</span>
+    ? `<div class="rprev"><div class="rbar">
+      <button class="btn ghost desk-only r-back" data-act="rwide" title="Show sidebars (Esc)">${icon(I.back, 14)}Reports</button>
+      <span class="mono path desk-only">${esc(r.rel_path)}</span>
       <button class="btn ghost" data-act="pin" aria-pressed="${S.pins.has(r.id)}">${I.pin}<span class="desk-only">${S.pins.has(r.id) ? "Unpin" : "Pin"}</span></button>
       <button class="btn ghost" data-act="linknote">${I.link}<span class="desk-only">Copy link</span><span class="mtop-only">Link</span></button>
       <button class="btn ghost" data-act="attach">${icon(I.todo, 14)}<span class="desk-only">Attach to TODO</span><span class="mtop-only">Attach</span></button>
       <a class="btn ghost desk-only" href="${rawUrl(r)}" download="${esc(r.rel_path.split("/").pop() ?? "report.html")}">${I.dl}Download HTML</a>
+      <button class="btn ghost desk-only r-exp" data-act="rwide" title="Full width (F)">${I.wide}Expand</button>
       <a class="btn" href="${rawUrl(r)}" target="_blank" rel="noopener" style="margin-left:auto">${I.out}Open</a></div>
       <div class="paper-wrap"><iframe class="rframe" title="${esc(r.title)}" src="${rawUrl(r)}" sandbox="allow-scripts allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe></div></div>`
     : `<div class="rprev"><div class="rempty">No reports found</div></div>`;
@@ -1517,6 +1531,7 @@ document.addEventListener("click", (e) => {
     case "addtodo": { const n = S.byPath.get(S.path); if (n) addToTodo(n, false); break; }
     case "more": if (isM()) openSheet(); else openNoteMenu(a); break;
     case "pin": if (rep) { S.pins.has(rep.id) ? S.pins.delete(rep.id) : S.pins.add(rep.id); store.set("pins", [...S.pins]); render(); } break;
+    case "rwide": setReportWide(!S.reportWide); break;
     case "linknote": if (rep) copy(`[${rep.title}](${rawUrl(rep)})`, "Link copied"); break;
     case "attach":
       if (rep) api<{ lanes: Lane[]; path?: string }>("/board/add", { method: "POST", body: { lane: firstLane(), title: `[${rep.title}](${rawUrl(rep)})`, create_note: true } })
@@ -1584,6 +1599,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (menuFor) { closeMenu(); return; }
     if (S.dialog || S.sheet || S.drawer) { closeAll(); return; }
+    if (S.view === "reports" && S.reportWide) { setReportWide(false); return; }
     if (t.id === "iq") { t.blur(); return; }
     return;
   }
@@ -1601,6 +1617,7 @@ document.addEventListener("keydown", (e) => {
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "") || (document.activeElement as HTMLElement)?.isContentEditable;
   if (typing || mod || e.altKey || S.dialog) return;
   if (k === "c") { e.preventDefault(); S.capDest = defaultCapDest(); open("capture"); return; }
+  if (S.view === "reports" && !isM() && k === "f") { e.preventDefault(); setReportWide(!S.reportWide); return; }
   if (S.view === "inbox" && !isM()) {
     if (k === "/") { e.preventDefault(); $<HTMLInputElement>("#iq")?.focus(); return; }
     if (k === "j" || k === "arrowdown") { e.preventDefault(); return step(1); }

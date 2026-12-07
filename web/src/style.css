@@ -163,7 +163,7 @@ tbody tr:hover{background:#FAFAFB;cursor:pointer}
 .tfoot{color:var(--ter);font-size:12px;padding:12px 4px}
 
 /* ---------- reports ---------- */
-.split{display:grid;grid-template-columns:320px minmax(0,1fr);height:100%}
+.split{display:grid;grid-template-columns:268px minmax(0,1fr);height:100%}
 .rlist{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:#fff}
 .rlist .filter{margin:12px 12px 8px;width:auto}
 .rpills{display:flex;gap:4px;padding:0 12px 8px}
@@ -180,7 +180,16 @@ tbody tr:hover{background:#FAFAFB;cursor:pointer}
 .rbar{display:flex;align-items:center;gap:4px;padding:8px 14px;border-bottom:1px solid var(--line);background:#fff;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
 .rbar::-webkit-scrollbar{display:none}
 .rbar .btn{height:28px;padding:0 8px;font-size:12.5px;flex:none}
+.rbar .r-back{display:none}
 .rbar .path{color:var(--ter);margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+@media (min-width:769px){
+  .app.r-wide .sb{margin-left:-228px}
+  .app.r-wide .top{display:none}
+  .app.r-wide .split{grid-template-columns:minmax(0,1fr)}
+  .app.r-wide .rlist{display:none}
+  .app.r-wide .rbar .r-back{display:inline-flex}
+  .app.r-wide .rbar .r-exp{display:none}
+}
 .paper-wrap{flex:1;overflow:auto;padding:28px}
 .paper{max-width:780px;margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:10px;padding:40px 48px;animation:fade .25s var(--ease)}
 
