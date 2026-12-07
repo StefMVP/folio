@@ -1,0 +1,9 @@
+# Example Action Mod: encrypted off-site vault backup (Backblaze B2 / Restic)
+# Copy to ~/.config/folio/mods/b2-backup.toml and configure your bucket + key.
+
+[[actions]]
+id = "backup"
+label = "Backup"
+placement = ["sidebar-footer"]
+command = ["sh", "-c", "restic backup \"$FOLIO_VAULT\""]
+timeout_secs = 120

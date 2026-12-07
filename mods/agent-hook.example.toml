@@ -1,0 +1,9 @@
+# Example Action Mod: run an external script or agent from the sidebar
+# Copy to ~/.config/folio/mods/my-action.toml and adjust the command.
+
+[[actions]]
+id = "sync-tasks"
+label = "Sync"
+placement = ["sidebar-footer", "kanban-mobile-header"]
+command = ["echo", "replace with your command"]
+timeout_secs = 60

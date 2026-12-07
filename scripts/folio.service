@@ -1,0 +1,13 @@
+[Unit]
+Description=folio local-first Markdown vault server
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/folio serve
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

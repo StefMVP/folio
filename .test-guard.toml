@@ -1,0 +1,14 @@
+# .test-guard.toml — folio repository hygiene configuration
+[test-guard]
+packs = ["ops-docker"]
+min_bool_fields = 3
+check_stringly_status = true
+strict_unit_dir = true
+
+[[rules]]
+id = "folio-no-raw-fetch"
+pattern = '(?<![\w.])fetch\((?!"/api" \+ path)'
+paths = ["web/src/*.ts"]
+scope = "repo"
+message = "Use api() in web/src instead of raw fetch() (adds timeout, CSRF header, and GET de-duplication)."
+fix = "Replace raw fetch() with api() from web/src/main.ts."

@@ -1,0 +1,24 @@
+# Declarative check graph (`fleet gate validate`, `fleet gate run --tier pre-submit|land|ci`).
+presets = ["testing-playbook", "rust-workspace"]
+
+[defaults]
+quiet_pass = true
+
+[check.rust-fmt]
+enabled = false
+
+[check.rust-clippy]
+run = "cargo clippy --release --all-targets -- -D warnings"
+cost_hint_s = 15
+
+[check.rust-test]
+run = "cargo test --release"
+cost_hint_s = 15
+
+[check.web-check]
+tier = "land"
+cwd = "web"
+inputs = ["web/package.json", "web/tsconfig.json", "web/build.ts", "web/src/**"]
+run = "bun run check && bun run build"
+abort_on_fast_fail = true
+cost_hint_s = 4

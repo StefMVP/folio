@@ -1,0 +1,38 @@
+# Example folio configuration
+# Copy to ~/.config/folio/config.toml and adjust paths.
+
+vault = "~/Notes"
+host = "127.0.0.1"
+port = 7795
+inbox_folder = "Inbox"
+attachments_folder = "attachments"
+board_path = "TODO.md"
+time_format = "12h" # "12h" or "24h"
+right_sidebar = false
+
+# Folders/files hidden from the default sidebar tree (still searchable via API)
+hidden_paths = ["attachments", "_system", "AGENTS.md", "CLAUDE.md"]
+
+# Optional: vault-relative notes pinned in the top sidebar nav and mobile quick access
+# pinned_paths = ["PROMPTS.md", "SCRATCH.md"]
+
+# Optional: default destination in the Quick Capture modal ("Backlog", "TODO", "Done", or "note")
+# capture_default = "Backlog"
+
+# Optional: directories scanned for standalone HTML reports
+report_roots = ["~/reports"]
+
+# Optional: Tailscale Serve authentication (required when exposed over tailscale serve)
+# allowed_logins = ["you@example.com"]
+# allowed_devices = ["workstation", "phone"]
+
+# Optional: Mod directory (~/.config/folio/mods/*.toml)
+# Each mod can register declarative sidebar/board actions executed as argv arrays.
+# Example mod file (~/.config/folio/mods/example.toml):
+#
+# [[actions]]
+# id = "sync-tasks"
+# label = "Sync"
+# placement = ["sidebar-footer", "kanban-mobile-header"]
+# command = ["my-task-tool", "sync"]
+# timeout_secs = 60

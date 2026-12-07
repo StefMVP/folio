@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#FFFFFF">
+<meta name="color-scheme" content="light">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="folio">
+<title>folio</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<style>@font-face{font-family:"Inter";src:local("Inter"),url(/Inter.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0000-002C,U+002E-017F,U+2000-206F,U+20AC,U+2122,U+2190-21FF,U+2212,U+2318,U+232B}</style>
+<script>/* Start the startup API calls while CSS and the bundle download. Keep this above the stylesheet: a script after it waits for the CSS. */
+window.__pre={};const pre=[ "/config","/index?view=list"],m=location.pathname.match(/^\/note\/(.+)/);
+if(m)try{pre.push("/notes/"+m[1].split("/").map(s=>encodeURIComponent(decodeURIComponent(s))).join("/"))}catch{}
+for(const p of pre)window.__pre[p]=fetch("/api"+p,{signal:AbortSignal.timeout(15000)});</script>
+<link rel="stylesheet" href="%CSS%">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sb" id="sb">
+    <div class="sbtop">
+      <button class="search" data-act="switcher"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span>Search or jump…</span><kbd>⌘P</kbd></button>
+      <span class="sb-act"><button class="iconbtn" data-act="collapse" aria-label="Collapse sidebar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button></span>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="hr"></div>
+    <div class="tree" id="tree"></div>
+    <div class="foot">
+      <button class="btn pri" data-act="capture"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10"/></svg>Capture</button>
+      <span class="mods" id="sbmods"></span>
+      <span class="foot-end"><button class="lbadge" id="lintb" data-act="lints" aria-label="Lints">0</button></span>
+    </div>
+  </aside>
+  <main>
+    <header class="top" id="top"></header>
+    <div class="view" id="view"><div class="boot">Loading…</div></div>
+  </main>
+  <button class="fab" data-act="capture" aria-label="Capture"><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg></button>
+  <nav class="tabbar" id="tabbar"></nav>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<div class="modal" id="switcher" role="dialog" aria-label="Quick switcher">
+  <div class="sw-in"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input id="swq" placeholder="Search notes, TODOs, bases, reports" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div>
+  <div class="sw-list" id="swlist"></div>
+  <div class="sw-foot"><span><kbd>↑</kbd><kbd>↓</kbd></span><span><kbd>↵</kbd></span><span><kbd>⌘↵</kbd></span></div>
+</div>
+
+<div class="modal" id="capture" role="dialog" aria-label="Quick capture">
+  <div class="cap-h">
+    <div class="seg" id="capseg"></div>
+    <button class="iconbtn" data-act="close" style="margin-left:auto" aria-label="Close"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div class="cap-b">
+    <input class="ti" id="capt" placeholder="Title" autocomplete="off">
+    <textarea id="capd" placeholder="Write something, or paste a link"></textarea>
+  </div>
+  <div class="cap-f">
+    <span class="note" id="capnote"></span>
+    <button class="btn ghost" data-act="close">Cancel</button>
+    <button class="btn acc" data-act="save">Save <kbd style="background:rgba(0,0,0,.18);border-color:transparent;color:#fff">⌘↵</kbd></button>
+  </div>
+</div>
+
+<div class="pop" id="lints" role="dialog" aria-label="Lints"></div>
+<div class="menu" id="cmenu" role="menu"></div>
+<div class="sheet" id="sheet" role="dialog" aria-label="Note actions"></div>
+<div class="toast" id="toast" role="status"></div>
+<div class="lbx" id="lbx"><div class="lbx-i" id="lbxi"></div></div>
+<script type="module" src="%JS%"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "folio-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "check": "tsc --noEmit -p .",
+    "test:e2e": "bun test/stagehand.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/bun": "latest"
+  }
+}

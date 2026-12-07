@@ -1,0 +1,40 @@
+[package]
+name = "folio"
+version = "0.1.0"
+edition = "2024"
+description = "Fast, local-first, agent-native Markdown vault server, CLI, and Web/PWA workspace."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/StefMVP/folio"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws", "multipart"] }
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+diffy = "0.4"
+hex = "0.4"
+html-escape = "0.3"
+mime_guess = "2"
+notify = "8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-br", "compression-gzip"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

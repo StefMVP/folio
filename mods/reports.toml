@@ -1,0 +1,9 @@
+# HTML Reports View Mod
+# Enable with: folio mod enable reports
+
+[[views]]
+id = "reports"
+label = "Reports"
+kind = "html-reports"
+roots = ["~/reports"]
+ignore = []
