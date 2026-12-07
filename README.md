@@ -1,75 +1,23 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.png">
-    <img src="docs/readme/banner-light.png" alt="folio: local-first Markdown vault server, CLI, and Web/PWA workspace" width="100%">
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-dark.webp">
+  <img src="docs/readme/banner-light.webp" width="100%" alt="Two phones show a note with a rendered release diagram and an HTML report with a signups chart">
+</picture>
 
-<p align="center">
-  <b>A fast, agent-native Obsidian replacement for your existing Markdown vault.</b><br>
-  One Rust binary serves desktop, phone, and CLI from plain files on disk.
-</p>
+# folio
 
-<p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-2563eb?style=flat-square" alt="MIT license">
-  <img src="https://img.shields.io/badge/rust-single_binary-111318?style=flat-square&logo=rust&logoColor=white" alt="Single Rust binary">
-  <img src="https://img.shields.io/badge/ui-Web_%2F_PWA-4b5260?style=flat-square" alt="Embedded Web and PWA frontend">
-  <img src="https://img.shields.io/badge/storage-plain_Markdown-1f7a4d?style=flat-square" alt="Plain Markdown files on disk">
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/demo.webp">
-    <img src="docs/readme/demo.webp" width="100%" alt="Triage Inbox notes, manage the Kanban board, filter base tables, inspect HTML reports, and jump with Quick Switcher">
-  </picture>
-</p>
+A server for your Obsidian Markdown vault. One Rust binary gives you a web app for desktop and phone, an HTTP API and a CLI.
 
 ## Why
 
-- **Plain Markdown on disk.** Works directly on an Obsidian-compatible folder of `.md` files, YAML frontmatter, `[[wikilinks]]`, `attachments/`, `obsidian-kanban` boards (`TODO.md`), and `.base` table views.
-- **Fast Rust core.** In-memory full-text, frontmatter, and backlink index with debounced file watching, WebSocket live updates, and `diff3` 3-way merge.
-- **Agent-native HTTP API and CLI.** Zero-waterfall batch reads (`POST /api/read`), ranked search (`GET /api/search`), `If-Match` concurrency checks, and atomic renames with automatic wikilink rewrites.
-- **One UI for desktop and phone.** Lightweight embedded Web/PWA frontend (no Electron) with click-to-edit Markdown, keyboard inbox triage, and Tailscale Serve support for mobile access.
-- **Declarative mods.** Add sidebar actions and optional views such as the sandboxed HTML Reports viewer with TOML files in `~/.config/folio/mods/`.
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/readme/inbox-dark.png">
-        <img src="docs/readme/inbox-light.png" alt="Split Inbox triage workbench with live filter, Markdown preview, wikilinks, and keyboard actions">
-      </picture>
-      <br><b>Inbox Triage</b><br><sub>Click-to-edit notes and keyboard filing</sub>
-    </td>
-    <td align="center" width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/readme/kanban-dark.png">
-        <img src="docs/readme/kanban-light.png" alt="Four-lane Kanban board backed by TODO.md with drag-and-drop cards and wikilinks">
-      </picture>
-      <br><b>Kanban Board</b><br><sub>Drag-and-drop lanes on TODO.md</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/readme/base-dark.png">
-        <img src="docs/readme/base-light.png" alt="Evaluated .base table view with status pills, multiple tabs, and live filtering">
-      </picture>
-      <br><b>Base Views</b><br><sub>Filterable tables from .base files</sub>
-    </td>
-    <td align="center" width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/readme/reports-dark.png">
-        <img src="docs/readme/reports-light.png" alt="Sandboxed HTML Reports viewer with live search, pinning, and inline report preview">
-      </picture>
-      <br><b>HTML Reports Mod</b><br><sub>Sandboxed previews with live discovery</sub>
-    </td>
-  </tr>
-</table>
+- **Plain Markdown on disk.** folio reads and writes your Obsidian folder as it is: `.md` files, YAML frontmatter, `[[wikilinks]]`, `attachments/`, `obsidian-kanban` boards (`TODO.md`) and `.base` table views.
+- **Fast Rust core.** An in-memory index holds full text, frontmatter and backlinks. A file watcher updates it, WebSocket pushes changes, and a 3-way merge (`diff3`) joins edits to the same note. There is no database.
+- **API and CLI for agents.** `POST /api/read` reads many notes in one request. `GET /api/search` gives ranked results. Writes check `If-Match`. A move renames the note and rewrites the wikilinks to it.
+- **One UI for desktop and phone.** The web app is in the binary (no Electron). Click a note to edit it, sort the Inbox with keys, and open it on your phone through Tailscale Serve. Add it to your home screen as a PWA.
+- **Mods in TOML.** Add sidebar actions and views, for example the sandboxed HTML Reports viewer, with TOML files in `~/.config/folio/mods/`.
 
 ## Quick start
 
-Install the [Rust toolchain](https://rustup.rs/) and [Bun](https://bun.sh/) (to build the embedded frontend).
+You need the [Rust toolchain](https://rustup.rs/) and [Bun](https://bun.sh/). Bun builds the web app that goes into the binary.
 
 ```sh
 git clone https://github.com/StefMVP/folio.git && cd folio
@@ -80,22 +28,47 @@ cp folio.example.toml ~/.config/folio/config.toml
 ./target/release/folio serve --vault ~/Notes
 ```
 
-Open `http://127.0.0.1:7795` in your browser.
+Open `http://127.0.0.1:7795` in your browser. You see the Inbox of your vault.
+
+<img src="docs/readme/demo.webp" width="100%" alt="Sort Inbox notes, move cards on the Kanban board, filter a base table, read HTML reports and search with the Quick Switcher">
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/readme/inbox.webp" width="100%" alt="Inbox note with key actions to move it to TODO or Ideas, file it or trash it, and wikilinks in the preview">
+      <br><b>Inbox</b><br><sub>Edit notes and file them with keys</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/readme/kanban.webp" width="100%" alt="Backlog, TODO and Done lanes from TODO.md with tagged cards">
+      <br><b>Kanban</b><br><sub>Drag cards between lanes in TODO.md</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/readme/base.webp" width="100%" alt="Table view from IDEAS.base with tabs, a filter and status pills">
+      <br><b>Base views</b><br><sub>Tables from .base files</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/readme/reports.webp" width="100%" alt="A sandboxed HTML report with Pin, Copy link and Attach to TODO actions">
+      <br><b>HTML Reports mod</b><br><sub>Sandboxed report previews</sub>
+    </td>
+  </tr>
+</table>
 
 ## Compared with other tools
 
-| Tool | Client | Obsidian `.base` & Kanban | HTTP API & CLI | Plugins |
+| Tool | Client | Obsidian `.base` and Kanban | HTTP API and CLI | Plugins |
 | :--- | :--- | :--- | :--- | :--- |
-| **folio** | Web / PWA (one Rust binary) | Built-in (`TODO.md`, `.base`) | Built-in (batch read, search, move) | Small (TOML mods) |
-| [Obsidian](https://obsidian.md/) | Electron desktop + native mobile | Core (`.base`) + community Kanban | Via community plugin | Hundreds of plugins |
-| [SilverBullet](https://github.com/silverbulletmd/silverbullet) | Web / PWA (Rust server) | Plain Markdown only | Built-in (`sb` CLI + HTTP) | Space Lua + Plugs |
-| [Logseq](https://github.com/logseq/logseq) | Electron desktop + mobile apps | Outliner Markdown / Org / DB | Plugin SDK | Plugin marketplace |
+| **folio** | Web and PWA (one Rust binary) | Built in (`TODO.md`, `.base`) | Built in (batch read, search, move) | Few (TOML mods) |
+| [Obsidian](https://obsidian.md/) | Electron desktop and native mobile | Core (`.base`) and community Kanban | Through a community plugin | Hundreds of plugins |
+| [SilverBullet](https://github.com/silverbulletmd/silverbullet) | Web and PWA | Plain Markdown only | Built in (`sb` CLI and HTTP) | Space Lua and Plugs |
+| [Logseq](https://github.com/logseq/logseq) | Electron desktop and mobile apps | Outliner Markdown, Org or DB | Plugin SDK | Plugin marketplace |
 
-Choose **folio** when you want a lightweight, self-hosted Obsidian replacement that runs on desktop and phone with a built-in HTTP API for coding agents. Choose **Obsidian** when you need graph views, Canvas, or a large community plugin ecosystem.
+Use **folio** when you want a small self-hosted Obsidian replacement for desktop and phone, with an HTTP API for coding agents. Use **Obsidian** when you need graph views, Canvas or many community plugins.
 
 ## Configure
 
-Edit `~/.config/folio/config.toml` (copied from [folio.example.toml](folio.example.toml)):
+Edit `~/.config/folio/config.toml` (a copy of [folio.example.toml](folio.example.toml)):
 
 ```toml
 vault = "~/Notes"
@@ -106,7 +79,7 @@ attachments_folder = "attachments"
 board_path = "TODO.md"
 time_format = "12h"                        # "12h" or "24h"
 hidden_paths = ["attachments", "_system", "AGENTS.md", "CLAUDE.md"]
-pinned_paths = ["PROMPTS.md", "SCRATCH.md"] # Optional top sidebar pins
+pinned_paths = ["PROMPTS.md", "SCRATCH.md"] # Optional pins at the top of the sidebar
 capture_default = "Backlog"                 # Default Quick Capture destination
 report_roots = ["~/reports"]                # Optional HTML report folders
 ```
@@ -114,24 +87,24 @@ report_roots = ["~/reports"]                # Optional HTML report folders
 <details>
 <summary><b>CLI and HTTP API</b></summary>
 
-Point the CLI at a running server with `--server` or `FOLIO_SERVER_URL` (defaults to `http://127.0.0.1:7795`):
+The CLI talks to a running server. Set the server with `--server` or `FOLIO_SERVER_URL` (default `http://127.0.0.1:7795`):
 
 ```sh
-folio serve [--vault PATH] [--port PORT]   # Run the HTTP + WebSocket vault server
+folio serve [--vault PATH] [--port PORT]    # Run the HTTP and WebSocket vault server
 folio search "query" [--tag T] [--folder F] # Ranked full-text search
-folio read "Inbox/Note.md" "TODO.md"       # Batch-read notes in one HTTP request
-folio capture "Title" [--todo] [--url URL] # Capture a note or TODO card
-folio move "Inbox/A.md" "Projects/A.md"    # Rename note and rewrite incoming wikilinks
-folio lints                                # List missing tags, broken links, and drop-zone cards
-folio mod list | enable | disable | run    # Manage declarative mods
+folio read "Inbox/Note.md" "TODO.md"        # Read many notes in one HTTP request
+folio capture "Title" [--todo] [--url URL]  # Capture a note or a TODO card
+folio move "Inbox/A.md" "Projects/A.md"     # Rename a note and rewrite the wikilinks to it
+folio lints                                 # List missing tags, broken links and drop-zone cards
+folio mod list | enable | disable | run     # Manage mods
 ```
 
 </details>
 
 <details>
-<summary><b>Declarative mods</b></summary>
+<summary><b>Mods</b></summary>
 
-Enable bundled mods or drop TOML files into `~/.config/folio/mods/`. See [mods/README.md](mods/README.md) for the schema.
+Enable a bundled mod, or put TOML files in `~/.config/folio/mods/`. See [mods/README.md](mods/README.md) for the schema.
 
 ```sh
 folio mod list
@@ -143,11 +116,11 @@ folio mod enable reports
 <details>
 <summary><b>Security</b></summary>
 
-- Binds to `127.0.0.1` by default.
-- When accessed through Tailscale Serve, verifies `Tailscale-User-Login` against `allowed_logins` and `tailscale whois` against `allowed_devices`.
-- Mutating HTTP requests require the `X-Folio: 1` header.
-- Hidden paths (`.git`, `.obsidian`, `.trash`) and path traversal outside the vault are rejected.
-- HTML reports render in a CSP sandbox (`sandbox allow-scripts allow-downloads allow-popups`).
+- The server listens on `127.0.0.1` by default.
+- Through Tailscale Serve, folio checks `Tailscale-User-Login` against `allowed_logins` and `tailscale whois` against `allowed_devices`.
+- Requests that change data need the `X-Folio: 1` header.
+- folio refuses hidden paths (`.git`, `.obsidian`, `.trash`) and paths outside the vault.
+- HTML reports show in a CSP sandbox (`sandbox allow-scripts allow-downloads allow-popups`).
 
 </details>
 
@@ -159,8 +132,8 @@ cargo clippy --release --all-targets -- -D warnings
 cargo test --release
 ```
 
-Install locally as a Linux systemd user service with `bash scripts/deploy.sh`. Regenerate the README screenshots with `node scripts/readme_media.mjs`.
+To install folio as a Linux systemd user service, run `bash scripts/deploy.sh`. To make the README screenshots again, run `node scripts/readme_media.mjs`. The hero banner source is in `docs/readme/hero/`.
 
 ## License
 
-[MIT](LICENSE). Bundles the [Inter](https://rsms.me/inter/) variable font (`web/public/Inter.woff2`) under the SIL Open Font License 1.1.
+[MIT](LICENSE). folio includes the [Inter](https://rsms.me/inter/) variable font (`web/public/Inter.woff2`) under the SIL Open Font License 1.1.

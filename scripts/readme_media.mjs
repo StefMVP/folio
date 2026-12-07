@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Generate reproducible README screenshots, light/dark banners, and demo.webp from public sample data.
+// Generate reproducible README screenshots, hero source images, and demo.webp from public sample data.
 // Usage: node scripts/readme_media.mjs [--port 7799]
 import { createRequire } from "node:module";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,10 +47,11 @@ function findPlaywright() {
 }
 
 function findFolioBinary() {
-  const rel = join(ROOT, "target/release/folio");
-  if (existsSync(rel)) return rel;
-  const dbg = join(ROOT, "target/debug/folio");
-  if (existsSync(dbg)) return dbg;
+  const target = process.env.CARGO_TARGET_DIR || join(ROOT, "target");
+  for (const profile of ["release", "debug"]) {
+    const bin = join(target, profile, "folio");
+    if (existsSync(bin)) return bin;
+  }
   return "folio";
 }
 
@@ -179,7 +180,7 @@ function createSampleVault(rootDir) {
     "TODO.md",
     `---\nkanban-plugin: board\n---\n\n` +
       `## Backlog\n\n` +
-      `- [ ] [[Projects/Storage Engine Notes|Benchmark WAL checkpoints under burst load]] #database\n` +
+      `- [ ] Benchmark WAL checkpoints #database\n` +
       `- [ ] Add CSV export to base views #ui\n` +
       `- [ ] Document Tailscale Serve systemd unit #ops\n\n` +
       `## TODO\n\n` +
@@ -267,134 +268,6 @@ async function waitHealth(url, timeoutMs = 15000) {
   throw new Error(`folio server at ${url} did not start within ${timeoutMs}ms`);
 }
 
-function toDataUri(filePath) {
-  return `data:image/png;base64,${readFileSync(filePath).toString("base64")}`;
-}
-
-async function frameShot(browser, rawPath, outPath, theme, urlLabel) {
-  const dark = theme === "dark";
-  const bg = dark ? "#0d1117" : "#f3f4f6";
-  const chromeBg = dark ? "#161b22" : "#ffffff";
-  const barBg = dark ? "#1c2128" : "#f8f9fa";
-  const border = dark ? "#30363d" : "#e2e5ea";
-  const urlColor = dark ? "#9ca3af" : "#5c6473";
-  const pillBg = dark ? "#0d1117" : "#ffffff";
-  const shadow = dark ? "0 20px 56px rgba(0,0,0,0.58)" : "0 16px 42px rgba(17,19,24,0.10)";
-
-  const html = `<!doctype html><html><body style="margin:0;background:${bg};padding:22px;font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;">
-    <div style="border-radius:12px;overflow:hidden;border:1px solid ${border};background:${chromeBg};box-shadow:${shadow};">
-      <div style="height:34px;background:${barBg};border-bottom:1px solid ${border};display:flex;align-items:center;padding:0 12px;gap:7px;">
-        <span style="width:9px;height:9px;border-radius:50%;background:#ef4444;opacity:0.75;"></span>
-        <span style="width:9px;height:9px;border-radius:50%;background:#f59e0b;opacity:0.75;"></span>
-        <span style="width:9px;height:9px;border-radius:50%;background:#22c55e;opacity:0.75;"></span>
-        <span style="margin-left:10px;background:${pillBg};border:1px solid ${border};border-radius:6px;padding:2px 11px;font-size:11px;color:${urlColor};font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">${urlLabel}</span>
-      </div>
-      <img src="${toDataUri(rawPath)}" style="display:block;width:100%;height:auto;"/>
-    </div>
-  </body></html>`;
-
-  const ctx = await browser.newContext({ viewport: { width: 1080, height: 700 }, deviceScaleFactor: 1.5 });
-  const page = await ctx.newPage();
-  await page.setContent(html, { waitUntil: "load" });
-  const h = await page.evaluate(() => document.body.scrollHeight);
-  await page.setViewportSize({ width: 1080, height: h });
-  await page.screenshot({ path: outPath });
-  await ctx.close();
-}
-
-async function renderBanner(browser, desktopBgRaw, mobileRaw, outPath, theme) {
-  const dark = theme === "dark";
-  const bg = dark
-    ? "radial-gradient(circle at 74% 28%, #1c2436 0%, #10141c 56%, #0b0e14 100%)"
-    : "radial-gradient(circle at 74% 24%, #edf1f8 0%, #f5f5f3 54%, #ebebe8 100%)";
-  const ink = dark ? "#f3f4f6" : "#111318";
-  const sub = dark ? "#9ca3af" : "#4b5260";
-  const accent = dark ? "#60a5fa" : "#2563eb";
-  const rule = dark ? "rgba(255,255,255,0.08)" : "rgba(17,19,24,0.07)";
-  const bgWinBorder = dark ? "rgba(255,255,255,0.12)" : "rgba(17,19,24,0.10)";
-  const bgWinShadow = dark
-    ? "0 24px 60px rgba(0,0,0,0.55)"
-    : "0 20px 50px rgba(17,19,24,0.11)";
-  const phoneRim = dark ? "#3f4451" : "#262932";
-  const phoneBody = "#12141a";
-  const phoneShadow = dark
-    ? "0 36px 80px rgba(0,0,0,0.78), 0 12px 28px rgba(0,0,0,0.55)"
-    : "0 34px 74px rgba(17,19,24,0.28), 0 10px 24px rgba(17,19,24,0.14)";
-
-  const html = `<!doctype html><html><body style="margin:0;width:1280px;height:560px;background:${bg};overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;border-radius:18px;position:relative;">
-    <!-- Subtle architectural drafting lines -->
-    <svg width="1280" height="560" viewBox="0 0 1280 560" style="position:absolute;inset:0;pointer-events:none;">
-      <line x1="0" y1="484" x2="1280" y2="484" stroke="${rule}" stroke-width="1"/>
-      <line x1="468" y1="0" x2="468" y2="560" stroke="${rule}" stroke-width="1"/>
-    </svg>
-
-    <div style="position:relative;z-index:2;display:flex;align-items:center;height:100%;padding:0 0 0 54px;gap:34px;">
-      <!-- Left editorial copy -->
-      <div style="width:404px;flex:none;">
-        <div style="display:flex;align-items:center;gap:12px;margin-bottom:28px;">
-          <svg width="32" height="32" viewBox="0 0 512 512" style="border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.18);">
-            <rect width="512" height="512" rx="112" fill="${dark ? "#f3f4f6" : "#111318"}"/>
-            <path d="M168 120h120l72 72v200H168z" fill="${dark ? "#111318" : "#ffffff"}"/>
-            <path d="M288 120v72h72" fill="${dark ? "#4b5260" : "#D9DCE1"}"/>
-            <path d="M208 268h112M208 316h80" stroke="${dark ? "#f3f4f6" : "#111318"}" stroke-width="20" stroke-linecap="round"/>
-          </svg>
-          <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:19px;font-weight:700;color:${ink};letter-spacing:-0.02em;">folio</span>
-        </div>
-
-        <div style="font-size:48px;font-weight:800;letter-spacing:-0.035em;line-height:1.06;color:${ink};margin-bottom:20px;">
-          Drop-in <span style="color:${accent};">Obsidian</span><br>vault, zero Electron.
-        </div>
-
-        <div style="font-size:15.5px;line-height:1.5;color:${sub};margin-bottom:28px;">
-          One Rust binary for mobile inbox triage, Kanban boards, .base tables, and agent HTTP APIs.
-        </div>
-
-        <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:${sub};display:flex;gap:14px;">
-          <span>Obsidian-compatible</span>
-          <span>·</span>
-          <span>Web/PWA</span>
-          <span>·</span>
-          <span>diff3 merge</span>
-        </div>
-      </div>
-
-      <!-- Right dimensional stage: crisp 1:1 Web UI recessed in back, Mobile PWA hero in front -->
-      <div style="position:relative;flex:1;height:560px;">
-        <!-- Background Desktop Web UI (cropped close at readable scale, gently recessed) -->
-        <div style="position:absolute;top:52px;left:220px;width:620px;height:520px;border-radius:14px;overflow:hidden;background:#ffffff;border:1px solid ${bgWinBorder};box-shadow:${bgWinShadow};opacity:${dark ? "0.94" : "0.97"};">
-          <div style="height:30px;background:#f7f8fa;border-bottom:1px solid #eaecef;display:flex;align-items:center;padding:0 16px 0 112px;gap:6px;">
-            <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#5c6473;">127.0.0.1:7795/todo</span>
-          </div>
-          <img src="${toDataUri(desktopBgRaw)}" style="display:block;width:100%;height:auto;"/>
-        </div>
-
-        <!-- Foreground Mobile PWA Hero inside vector iPhone frame -->
-        <div style="position:absolute;top:24px;left:36px;width:274px;height:558px;border-radius:46px;background:${phoneBody};padding:9px;box-shadow:${phoneShadow}, inset 0 0 0 1.5px ${phoneRim};">
-          <!-- Side hardware buttons -->
-          <div style="position:absolute;left:-2.5px;top:96px;width:2.5px;height:24px;border-radius:2px 0 0 2px;background:${phoneRim};"></div>
-          <div style="position:absolute;left:-2.5px;top:134px;width:2.5px;height:42px;border-radius:2px 0 0 2px;background:${phoneRim};"></div>
-          <div style="position:absolute;left:-2.5px;top:186px;width:2.5px;height:42px;border-radius:2px 0 0 2px;background:${phoneRim};"></div>
-          <div style="position:absolute;right:-2.5px;top:148px;width:2.5px;height:58px;border-radius:0 2px 2px 0;background:${phoneRim};"></div>
-
-          <!-- Inner clipped OLED screen (390x844 aspect ratio, crisp rounded display) -->
-          <div style="position:relative;width:100%;height:100%;border-radius:38px;overflow:hidden;background:#ffffff;box-shadow:inset 0 0 0 1px rgba(17,19,24,0.06);">
-            <!-- Top safe-area bar + Dynamic Island capsule -->
-            <div style="position:relative;height:30px;background:#ffffff;display:flex;align-items:center;justify-content:center;">
-              <div style="width:78px;height:20px;border-radius:999px;background:#0f1116;margin-top:4px;"></div>
-            </div>
-            <img src="${toDataUri(mobileRaw)}" style="display:block;width:100%;height:auto;"/>
-          </div>
-        </div>
-      </div>
-    </div>
-  </body></html>`;
-
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 560 }, deviceScaleFactor: 1.35 });
-  const page = await ctx.newPage();
-  await page.setContent(html, { waitUntil: "load" });
-  await page.screenshot({ path: outPath });
-  await ctx.close();
-}
 
 const tmpDir = mkdtempSync(join(tmpdir(), "folio-readme-media-"));
 const { cfgPath, vault } = createSampleVault(tmpDir);
@@ -416,54 +289,38 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1220, height: 740 }, deviceScaleFactor: 1, colorScheme: "light" });
   const page = await ctx.newPage();
 
-  // 1. Capture raw screens on sample data
-  await page.goto(`${BASE}/inbox`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".pane .doc h1");
-  await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(250);
-  const inboxRaw = join(tmpDir, "inbox.png");
-  await page.screenshot({ path: inboxRaw });
+  // 1. README figures: one tight 2x crop per view (CSS px clip), readable in a two-column table.
+  const figCtx = await browser.newContext({ viewport: { width: 1220, height: 740 }, deviceScaleFactor: 2, colorScheme: "light" });
+  const figPage = await figCtx.newPage();
+  const figures = [
+    // [slug, path, ready selector, viewport width, clip in CSS px]
+    ["inbox", "/inbox", ".pane .doc h1", 1220, { x: 568, y: 0, width: 652, height: 350 }],
+    ["kanban", "/todo", ".board .card", 1220, { x: 232, y: 0, width: 734, height: 396 }],
+    ["base", "/base/IDEAS.base", "table tbody tr", 1020, { x: 232, y: 48, width: 744, height: 330 }],
+    ["reports", "/reports", ".rframe", 1220, { x: 497, y: 48, width: 723, height: 372 }],
+  ];
+  const figRaws = [];
+  for (const [slug, path, sel, vw, clip] of figures) {
+    await figPage.setViewportSize({ width: vw, height: 740 });
+    await figPage.goto(`${BASE}${path}`, { waitUntil: "networkidle" });
+    await figPage.waitForSelector(sel);
+    await figPage.evaluate(() => document.fonts.ready);
+    await figPage.waitForTimeout(450);
+    const raw = join(tmpDir, `fig-${slug}.png`);
+    await figPage.screenshot({ path: raw, clip });
+    figRaws.push([slug, raw]);
+  }
+  await figCtx.close();
 
-  await page.goto(`${BASE}/todo`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".board .card");
-  await page.waitForTimeout(200);
-  const kanbanRaw = join(tmpDir, "kanban.png");
-  await page.screenshot({ path: kanbanRaw });
-
-  await page.goto(`${BASE}/base/IDEAS.base`, { waitUntil: "networkidle" });
-  await page.waitForSelector("table tbody tr");
-  await page.waitForTimeout(200);
-  const baseRaw = join(tmpDir, "base.png");
-  await page.screenshot({ path: baseRaw });
-
-  await page.goto(`${BASE}/reports`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".rframe");
-  await page.waitForTimeout(450);
-  const reportsRaw = join(tmpDir, "reports.png");
-  await page.screenshot({ path: reportsRaw });
-
-  // 2. Capture crisp close-up Web Kanban + Mobile Inbox captures for the layered hero banner
-  const heroWebCtx = await browser.newContext({ viewport: { width: 920, height: 680 }, deviceScaleFactor: 2, colorScheme: "light" });
-  const heroWebPage = await heroWebCtx.newPage();
-  await heroWebPage.goto(`${BASE}/todo`, { waitUntil: "networkidle" });
-  await heroWebPage.waitForSelector(".board .card");
-  await heroWebPage.evaluate(() => {
-    document.querySelector("#app")?.classList.add("collapsed");
-    return document.fonts.ready;
-  });
-  await heroWebPage.waitForTimeout(250);
-  const heroWebRaw = join(tmpDir, "hero-web.png");
-  await heroWebPage.screenshot({ path: heroWebRaw });
-  await heroWebCtx.close();
-
+  // 2. Mobile TODO board for the hero banner (docs/readme/hero/hero.html).
   const heroMobCtx = await browser.newContext({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: "light" });
   const heroMobPage = await heroMobCtx.newPage();
-  await heroMobPage.goto(`${BASE}/inbox`, { waitUntil: "networkidle" });
-  await heroMobPage.waitForSelector("#mcards .c5");
+  await heroMobPage.goto(`${BASE}/todo`, { waitUntil: "networkidle" });
+  await heroMobPage.waitForSelector(".mcards .card");
   await heroMobPage.evaluate(() => document.fonts.ready);
   await heroMobPage.waitForTimeout(250);
-  const heroMobRaw = join(tmpDir, "hero-mobile.png");
-  await heroMobPage.screenshot({ path: heroMobRaw });
+  const heroMobTodoRaw = join(tmpDir, "hero-mobile-todo.png");
+  await heroMobPage.screenshot({ path: heroMobTodoRaw });
   await heroMobCtx.close();
 
   // 3. Capture walkthrough keyframes -> animated WebP (< 1.5 MB)
@@ -531,19 +388,13 @@ try {
     { stdio: "ignore" },
   );
 
-  // 3. Render framed light + dark captures and banners
-  const screens = [
-    ["inbox", inboxRaw, "127.0.0.1:7795/inbox"],
-    ["kanban", kanbanRaw, "127.0.0.1:7795/todo"],
-    ["base", baseRaw, "127.0.0.1:7795/base/IDEAS.base"],
-    ["reports", reportsRaw, "127.0.0.1:7795/reports"],
-  ];
-  for (const [slug, rawP, label] of screens) {
-    await frameShot(browser, rawP, join(OUT, `${slug}-light.png`), "light", label);
-    await frameShot(browser, rawP, join(OUT, `${slug}-dark.png`), "dark", label);
+  // 4. README figures. The web UI has one light theme, so there is one image per view.
+  for (const [slug, rawP] of figRaws) {
+    execFileSync("magick", [rawP, "-quality", "90", join(OUT, `${slug}.webp`)]);
   }
-  await renderBanner(browser, heroWebRaw, heroMobRaw, join(OUT, "banner-light.png"), "light");
-  await renderBanner(browser, heroWebRaw, heroMobRaw, join(OUT, "banner-dark.png"), "dark");
+  // Hero source images. Render the hero with `cd docs/readme/hero && design media media.toml`.
+  const HERO = join(OUT, "hero");
+  execFileSync("magick", [heroMobTodoRaw, "-quality", "85", join(HERO, "phone-todo.webp")]);
 
   console.log("Generated README media in docs/readme/");
 } finally {

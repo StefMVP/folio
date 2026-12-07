@@ -19,6 +19,6 @@ cost_hint_s = 15
 tier = "land"
 cwd = "web"
 inputs = ["web/package.json", "web/tsconfig.json", "web/build.ts", "web/src/**"]
-run = "bun run check && bun run build"
+run = "bun install && bun run check && bun run build"
 abort_on_fast_fail = true
 cost_hint_s = 4
