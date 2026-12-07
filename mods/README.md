@@ -4,8 +4,8 @@ Mods extend `folio` with declarative TOML files in `~/.config/folio/mods/`. No J
 
 ## Two Mod Types
 
-1. **Action Mod (`[[actions]]`)** — adds a button (`sidebar-footer`, `kanban-mobile-header`, or `lints`) that runs a command (argv array, never shell-evaluated).
-2. **View Mod (`[[views]]`)** — adds a sidebar tab backed by a built-in optional view (`kind = "html-reports"`) or an external local URL (`kind = "iframe"`).
+1. **Action Mod (`[[actions]]`)**: adds a button (`sidebar-footer`, `kanban-mobile-header`, or `lints`) that runs a command (argv array, never shell-evaluated).
+2. **View Mod (`[[views]]`)**: adds a sidebar tab backed by a built-in optional view (`kind = "html-reports"`) or an external local URL (`kind = "iframe"`).
 
 ## Bundled Mods
 

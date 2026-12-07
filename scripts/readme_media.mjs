@@ -302,31 +302,35 @@ async function frameShot(browser, rawPath, outPath, theme, urlLabel) {
   await ctx.close();
 }
 
-async function renderBanner(browser, inboxRaw, outPath, theme) {
+async function renderBanner(browser, desktopBgRaw, mobileRaw, outPath, theme) {
   const dark = theme === "dark";
   const bg = dark
-    ? "radial-gradient(circle at 78% 22%, #1d2638 0%, #11151d 55%, #0c0f15 100%)"
-    : "radial-gradient(circle at 78% 18%, #eef2f8 0%, #f5f5f3 52%, #ecece9 100%)";
+    ? "radial-gradient(circle at 74% 28%, #1c2436 0%, #10141c 56%, #0b0e14 100%)"
+    : "radial-gradient(circle at 74% 24%, #edf1f8 0%, #f5f5f3 54%, #ebebe8 100%)";
   const ink = dark ? "#f3f4f6" : "#111318";
   const sub = dark ? "#9ca3af" : "#4b5260";
   const accent = dark ? "#60a5fa" : "#2563eb";
   const rule = dark ? "rgba(255,255,255,0.08)" : "rgba(17,19,24,0.07)";
-  const plane1 = dark ? "rgba(255,255,255,0.04)" : "rgba(255,255,255,0.72)";
-  const planeBorder = dark ? "rgba(255,255,255,0.10)" : "rgba(17,19,24,0.09)";
-  const winShadow = dark
-    ? "0 30px 70px rgba(0,0,0,0.65), 0 0 0 1px rgba(255,255,255,0.10)"
-    : "0 26px 64px rgba(17,19,24,0.14), 0 0 0 1px rgba(17,19,24,0.08)";
+  const bgWinBorder = dark ? "rgba(255,255,255,0.12)" : "rgba(17,19,24,0.10)";
+  const bgWinShadow = dark
+    ? "0 24px 60px rgba(0,0,0,0.55)"
+    : "0 20px 50px rgba(17,19,24,0.11)";
+  const phoneRim = dark ? "#3f4451" : "#262932";
+  const phoneBody = "#12141a";
+  const phoneShadow = dark
+    ? "0 36px 80px rgba(0,0,0,0.78), 0 12px 28px rgba(0,0,0,0.55)"
+    : "0 34px 74px rgba(17,19,24,0.28), 0 10px 24px rgba(17,19,24,0.14)";
 
   const html = `<!doctype html><html><body style="margin:0;width:1280px;height:560px;background:${bg};overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif;border-radius:18px;position:relative;">
     <!-- Subtle architectural drafting lines -->
     <svg width="1280" height="560" viewBox="0 0 1280 560" style="position:absolute;inset:0;pointer-events:none;">
-      <line x1="0" y1="482" x2="1280" y2="482" stroke="${rule}" stroke-width="1"/>
-      <line x1="472" y1="0" x2="472" y2="560" stroke="${rule}" stroke-width="1"/>
+      <line x1="0" y1="484" x2="1280" y2="484" stroke="${rule}" stroke-width="1"/>
+      <line x1="468" y1="0" x2="468" y2="560" stroke="${rule}" stroke-width="1"/>
     </svg>
 
-    <div style="position:relative;z-index:2;display:flex;align-items:center;height:100%;padding:0 54px;gap:48px;">
-      <!-- Left editorial copy: 5-word headline, zero eyebrows -->
-      <div style="width:400px;flex:none;">
+    <div style="position:relative;z-index:2;display:flex;align-items:center;height:100%;padding:0 0 0 54px;gap:34px;">
+      <!-- Left editorial copy -->
+      <div style="width:404px;flex:none;">
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:28px;">
           <svg width="32" height="32" viewBox="0 0 512 512" style="border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.18);">
             <rect width="512" height="512" rx="112" fill="${dark ? "#f3f4f6" : "#111318"}"/>
@@ -342,7 +346,7 @@ async function renderBanner(browser, inboxRaw, outPath, theme) {
         </div>
 
         <div style="font-size:15.5px;line-height:1.5;color:${sub};margin-bottom:28px;">
-          One Rust binary for inbox triage, Kanban boards, .base tables, and agent HTTP APIs.
+          One Rust binary for mobile inbox triage, Kanban boards, .base tables, and agent HTTP APIs.
         </div>
 
         <div style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:${sub};display:flex;gap:14px;">
@@ -354,23 +358,38 @@ async function renderBanner(browser, inboxRaw, outPath, theme) {
         </div>
       </div>
 
-      <!-- Right dimensional studio frame: layered paper plane + live Inbox workspace -->
-      <div style="position:relative;flex:1;height:460px;">
-        <div style="position:absolute;top:18px;left:18px;right:-32px;bottom:8px;background:${plane1};border:1px solid ${planeBorder};border-radius:16px;transform:rotate(1.1deg);"></div>
-        <div style="position:absolute;top:6px;left:0;right:-46px;bottom:20px;border-radius:14px;overflow:hidden;background:#ffffff;box-shadow:${winShadow};">
-          <div style="height:30px;background:#f7f8fa;border-bottom:1px solid #eaecef;display:flex;align-items:center;padding:0 12px;gap:6px;">
-            <span style="width:8px;height:8px;border-radius:50%;background:#e5e7eb;"></span>
-            <span style="width:8px;height:8px;border-radius:50%;background:#e5e7eb;"></span>
-            <span style="width:8px;height:8px;border-radius:50%;background:#e5e7eb;"></span>
-            <span style="margin-left:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#5c6473;">127.0.0.1:7795/inbox</span>
+      <!-- Right dimensional stage: crisp 1:1 Web UI recessed in back, Mobile PWA hero in front -->
+      <div style="position:relative;flex:1;height:560px;">
+        <!-- Background Desktop Web UI (cropped close at readable scale, gently recessed) -->
+        <div style="position:absolute;top:52px;left:220px;width:620px;height:520px;border-radius:14px;overflow:hidden;background:#ffffff;border:1px solid ${bgWinBorder};box-shadow:${bgWinShadow};opacity:${dark ? "0.94" : "0.97"};">
+          <div style="height:30px;background:#f7f8fa;border-bottom:1px solid #eaecef;display:flex;align-items:center;padding:0 16px 0 112px;gap:6px;">
+            <span style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#5c6473;">127.0.0.1:7795/todo</span>
           </div>
-          <img src="${toDataUri(inboxRaw)}" style="display:block;width:100%;height:auto;"/>
+          <img src="${toDataUri(desktopBgRaw)}" style="display:block;width:100%;height:auto;"/>
+        </div>
+
+        <!-- Foreground Mobile PWA Hero inside vector iPhone frame -->
+        <div style="position:absolute;top:24px;left:36px;width:274px;height:558px;border-radius:46px;background:${phoneBody};padding:9px;box-shadow:${phoneShadow}, inset 0 0 0 1.5px ${phoneRim};">
+          <!-- Side hardware buttons -->
+          <div style="position:absolute;left:-2.5px;top:96px;width:2.5px;height:24px;border-radius:2px 0 0 2px;background:${phoneRim};"></div>
+          <div style="position:absolute;left:-2.5px;top:134px;width:2.5px;height:42px;border-radius:2px 0 0 2px;background:${phoneRim};"></div>
+          <div style="position:absolute;left:-2.5px;top:186px;width:2.5px;height:42px;border-radius:2px 0 0 2px;background:${phoneRim};"></div>
+          <div style="position:absolute;right:-2.5px;top:148px;width:2.5px;height:58px;border-radius:0 2px 2px 0;background:${phoneRim};"></div>
+
+          <!-- Inner clipped OLED screen (390x844 aspect ratio, crisp rounded display) -->
+          <div style="position:relative;width:100%;height:100%;border-radius:38px;overflow:hidden;background:#ffffff;box-shadow:inset 0 0 0 1px rgba(17,19,24,0.06);">
+            <!-- Top safe-area bar + Dynamic Island capsule -->
+            <div style="position:relative;height:30px;background:#ffffff;display:flex;align-items:center;justify-content:center;">
+              <div style="width:78px;height:20px;border-radius:999px;background:#0f1116;margin-top:4px;"></div>
+            </div>
+            <img src="${toDataUri(mobileRaw)}" style="display:block;width:100%;height:auto;"/>
+          </div>
         </div>
       </div>
     </div>
   </body></html>`;
 
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 560 }, deviceScaleFactor: 1.5 });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 560 }, deviceScaleFactor: 1.35 });
   const page = await ctx.newPage();
   await page.setContent(html, { waitUntil: "load" });
   await page.screenshot({ path: outPath });
@@ -423,7 +442,31 @@ try {
   const reportsRaw = join(tmpDir, "reports.png");
   await page.screenshot({ path: reportsRaw });
 
-  // 2. Capture walkthrough keyframes -> animated WebP (< 1.5 MB)
+  // 2. Capture crisp close-up Web Kanban + Mobile Inbox captures for the layered hero banner
+  const heroWebCtx = await browser.newContext({ viewport: { width: 920, height: 680 }, deviceScaleFactor: 2, colorScheme: "light" });
+  const heroWebPage = await heroWebCtx.newPage();
+  await heroWebPage.goto(`${BASE}/todo`, { waitUntil: "networkidle" });
+  await heroWebPage.waitForSelector(".board .card");
+  await heroWebPage.evaluate(() => {
+    document.querySelector("#app")?.classList.add("collapsed");
+    return document.fonts.ready;
+  });
+  await heroWebPage.waitForTimeout(250);
+  const heroWebRaw = join(tmpDir, "hero-web.png");
+  await heroWebPage.screenshot({ path: heroWebRaw });
+  await heroWebCtx.close();
+
+  const heroMobCtx = await browser.newContext({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: "light" });
+  const heroMobPage = await heroMobCtx.newPage();
+  await heroMobPage.goto(`${BASE}/inbox`, { waitUntil: "networkidle" });
+  await heroMobPage.waitForSelector("#mcards .c5");
+  await heroMobPage.evaluate(() => document.fonts.ready);
+  await heroMobPage.waitForTimeout(250);
+  const heroMobRaw = join(tmpDir, "hero-mobile.png");
+  await heroMobPage.screenshot({ path: heroMobRaw });
+  await heroMobCtx.close();
+
+  // 3. Capture walkthrough keyframes -> animated WebP (< 1.5 MB)
   const demoDir = join(tmpDir, "frames");
   mkdirSync(demoDir, { recursive: true });
   let idx = 0;
@@ -499,8 +542,8 @@ try {
     await frameShot(browser, rawP, join(OUT, `${slug}-light.png`), "light", label);
     await frameShot(browser, rawP, join(OUT, `${slug}-dark.png`), "dark", label);
   }
-  await renderBanner(browser, inboxRaw, join(OUT, "banner-light.png"), "light");
-  await renderBanner(browser, inboxRaw, join(OUT, "banner-dark.png"), "dark");
+  await renderBanner(browser, heroWebRaw, heroMobRaw, join(OUT, "banner-light.png"), "light");
+  await renderBanner(browser, heroWebRaw, heroMobRaw, join(OUT, "banner-dark.png"), "dark");
 
   console.log("Generated README media in docs/readme/");
 } finally {
