@@ -5,15 +5,15 @@
 
 # folio
 
-A server for your Obsidian Markdown vault. One Rust binary gives you a web app for desktop and phone, an HTTP API and a CLI.
+A fast, local-first Obsidian replacement. Your notes stay plain Markdown on disk, served by one Rust binary to your desktop, phone and agents.
 
 ## Why
 
-- **Plain Markdown on disk.** folio reads and writes your Obsidian folder as it is: `.md` files, YAML frontmatter, `[[wikilinks]]`, `attachments/`, `obsidian-kanban` boards (`TODO.md`) and `.base` table views.
-- **Fast Rust core.** An in-memory index holds full text, frontmatter and backlinks. A file watcher updates it, WebSocket pushes changes, and a 3-way merge (`diff3`) joins edits to the same note. There is no database.
-- **API and CLI for agents.** `POST /api/read` reads many notes in one request. `GET /api/search` gives ranked results. Writes check `If-Match`. A move renames the note and rewrites the wikilinks to it.
-- **One UI for desktop and phone.** The web app is in the binary (no Electron). Click a note to edit it, sort the Inbox with keys, and open it on your phone through Tailscale Serve. Add it to your home screen as a PWA.
-- **Mods in TOML.** Add sidebar actions and views, for example the sandboxed HTML Reports viewer, with TOML files in `~/.config/folio/mods/`.
+- **Your notes stay yours.** folio reads and writes your Obsidian vault as it is: `.md` files, YAML frontmatter, `[[wikilinks]]`, `attachments/`, Kanban boards (`TODO.md`) and `.base` tables. Stop using folio and Obsidian still opens the same folder.
+- **No Electron.** One Rust binary serves the web app. It opens fast on your laptop and on your phone through Tailscale Serve, and you can add it to your home screen.
+- **Your agents can use it too.** The HTTP API and CLI read many notes in one request, search them, and move a note without breaking the links to it. Writes check `If-Match`, so an agent never writes over your edit.
+- **Fast because it is small.** An in-memory index holds full text, frontmatter and backlinks. A file watcher keeps it current, and a 3-way merge joins two edits to the same note. There is no database.
+- **Kanban, tables and reports built in.** Drag cards in `TODO.md`, filter `.base` views and read sandboxed HTML reports. Add your own sidebar actions and views with TOML files in `~/.config/folio/mods/`.
 
 ## Quick start
 
