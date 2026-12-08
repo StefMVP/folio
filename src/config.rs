@@ -30,6 +30,8 @@ pub struct Config {
     #[serde(default)]
     pub report_ignore: Vec<String>,
     #[serde(default)]
+    pub pinned_reports_path: Option<PathBuf>,
+    #[serde(default)]
     pub allowed_logins: Vec<String>,
     #[serde(default)]
     pub allowed_devices: Vec<String>,
@@ -124,6 +126,7 @@ impl Default for Config {
             capture_default: None,
             report_roots: vec![],
             report_ignore: vec![],
+            pinned_reports_path: None,
             allowed_logins: vec![],
             allowed_devices: vec![],
             mods_dir: None,
@@ -173,6 +176,7 @@ impl Config {
 
         cfg.vault = expand_tilde(&cfg.vault);
         cfg.report_roots = cfg.report_roots.iter().map(|p| expand_tilde(p)).collect();
+        cfg.pinned_reports_path = cfg.pinned_reports_path.as_deref().map(expand_tilde);
 
         let mods_dir = cfg
             .mods_dir
@@ -254,5 +258,22 @@ impl Config {
             }
         }
         ignore
+    }
+
+    pub fn resolved_pinned_reports_path(&self) -> PathBuf {
+        if let Some(p) = &self.pinned_reports_path {
+            return expand_tilde(p);
+        }
+        if let Ok(p) = std::env::var("FOLIO_PINS_PATH")
+            && !p.trim().is_empty()
+        {
+            return expand_tilde(Path::new(p.trim()));
+        }
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg.trim()).join("folio/pinned-reports.json");
+        }
+        expand_tilde(Path::new("~/.local/share/folio/pinned-reports.json"))
     }
 }

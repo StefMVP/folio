@@ -1,11 +1,11 @@
-use crate::vault::sha256_str;
+use crate::vault::{atomic_write, sha256_str};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize)]
@@ -16,8 +16,141 @@ pub struct ReportEntry {
     pub root_label: String,
     pub mtime: i64,
     pub size: u64,
+    pub pinned: bool,
     #[serde(skip)]
     pub abs_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PinnedReport {
+    pub id: String,
+    #[serde(default)]
+    pub abs_path: String,
+    #[serde(default)]
+    pub rel_path: String,
+    pub pinned_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PinnedReportsFile {
+    #[serde(default)]
+    pins: Vec<PinnedReport>,
+}
+
+pub fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn load_pinned_reports(path: &Path) -> Vec<PinnedReport> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    if let Ok(file) = serde_json::from_str::<PinnedReportsFile>(&raw) {
+        return file.pins;
+    }
+    serde_json::from_str::<Vec<PinnedReport>>(&raw).unwrap_or_default()
+}
+
+pub fn save_pinned_reports(path: &Path, pins: &[PinnedReport]) -> Result<(), String> {
+    let payload = PinnedReportsFile {
+        pins: pins.to_vec(),
+    };
+    let mut json = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("serialize pins: {e}"))?;
+    json.push('\n');
+    atomic_write(path, json.as_bytes())
+}
+
+/// Enrich pin entries with `abs_path` and `rel_path` when their ID matches a discovered report.
+/// Preserves unknown IDs untouched. Returns `true` if any entry was updated.
+pub fn enrich_pins(pins: &mut [PinnedReport], reports: &[ReportEntry]) -> bool {
+    let mut changed = false;
+    for pin in pins.iter_mut() {
+        if let Some(rep) = reports.iter().find(|r| r.id == pin.id) {
+            let abs = rep.abs_path.to_string_lossy();
+            if pin.abs_path != abs.as_ref() {
+                pin.abs_path = abs.into_owned();
+                changed = true;
+            }
+            if pin.rel_path != rep.rel_path {
+                pin.rel_path = rep.rel_path.clone();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Set or unset a report pin in-place, enriching path metadata if the report is discovered.
+pub fn set_pin(
+    pins: &mut Vec<PinnedReport>,
+    id: &str,
+    pinned: bool,
+    reports: &[ReportEntry],
+    now: i64,
+) {
+    let id = id.trim();
+    if id.is_empty() {
+        return;
+    }
+    if pinned {
+        if let Some(existing) = pins.iter_mut().find(|p| p.id == id) {
+            if let Some(rep) = reports.iter().find(|r| r.id == id) {
+                existing.abs_path = rep.abs_path.to_string_lossy().into_owned();
+                existing.rel_path = rep.rel_path.clone();
+            }
+        } else {
+            let (abs_path, rel_path) = reports
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| (r.abs_path.to_string_lossy().into_owned(), r.rel_path.clone()))
+                .unwrap_or_default();
+            pins.push(PinnedReport {
+                id: id.to_string(),
+                abs_path,
+                rel_path,
+                pinned_at: now,
+            });
+        }
+    } else {
+        pins.retain(|p| p.id != id);
+    }
+}
+
+/// Merge legacy client pin IDs into server pins without removing existing server pins.
+/// Returns `true` if any pin was added or enriched.
+pub fn sync_pins(
+    pins: &mut Vec<PinnedReport>,
+    ids: &[String],
+    reports: &[ReportEntry],
+    now: i64,
+) -> bool {
+    let mut changed = false;
+    for raw in ids {
+        let id = raw.trim();
+        if id.is_empty() || pins.iter().any(|p| p.id == id) {
+            continue;
+        }
+        let (abs_path, rel_path) = reports
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| (r.abs_path.to_string_lossy().into_owned(), r.rel_path.clone()))
+            .unwrap_or_default();
+        pins.push(PinnedReport {
+            id: id.to_string(),
+            abs_path,
+            rel_path,
+            pinned_at: now,
+        });
+        changed = true;
+    }
+    if enrich_pins(pins, reports) {
+        changed = true;
+    }
+    changed
 }
 
 fn title_re() -> &'static Regex {
@@ -123,6 +256,7 @@ pub fn discover_reports(vault: &Path, extra_roots: &[PathBuf], ignore: &[String]
                 root_label: label.clone(),
                 mtime,
                 size: meta.len(),
+                pinned: false,
                 abs_path: entry.path().to_path_buf(),
             });
         }

@@ -8,17 +8,17 @@ quiet_pass = true
 enabled = false
 
 [check.rust-clippy]
-run = "cargo clippy --release --all-targets -- -D warnings"
+run = "flock web/.build.lock sh -c '[ -f web/dist/index.html ] || (cd web && bun install && bun run build)' && cargo clippy --release --all-targets -- -D warnings"
 cost_hint_s = 15
 
 [check.rust-test]
-run = "cargo test --release"
+run = "flock web/.build.lock sh -c '[ -f web/dist/index.html ] || (cd web && bun install && bun run build)' && cargo test --release"
 cost_hint_s = 15
 
 [check.web-check]
 tier = "land"
 cwd = "web"
 inputs = ["web/package.json", "web/tsconfig.json", "web/build.ts", "web/src/**"]
-run = "bun install && bun run check && bun run build"
+run = "flock .build.lock sh -c 'bun install && bun run check && bun run build'"
 abort_on_fast_fail = true
 cost_hint_s = 4

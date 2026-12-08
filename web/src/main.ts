@@ -13,7 +13,8 @@ type Lane = { name: string; cards: Card[] };
 type Lint = { id: string; kind: string; severity: string; title: string; detail: string; path: string; fixable: boolean; action: string };
 type Mod = { id: string; label: string; placement: string[] };
 type ModView = { id: string; label: string; kind: string; url?: string };
-type Report = { id: string; title: string; rel_path: string; root_label: string; mtime: number; size: number };
+type Report = { id: string; title: string; rel_path: string; root_label: string; mtime: number; size: number; pinned?: boolean };
+type PinnedReport = { id: string; abs_path: string; rel_path: string; pinned_at: number };
 type BaseView = { name: string; columns: { key: string; label: string }[]; rows: Record<string, string>[] };
 type Base = { path: string; views: BaseView[] };
 type Cfg = { inbox_folder: string; board_path: string; attachments_folder: string; hidden_paths: string[]; pinned_paths?: string[]; capture_default?: string | null; time_format?: string; views?: ModView[] };
@@ -212,6 +213,35 @@ async function loadAll() {
   S.views = cfg.views ?? [];
   setIndex(index.notes, index.bases);
 }
+let pinsSynced = false;
+function applyServerPins(pins: PinnedReport[]) {
+  S.pins = new Set(pins.map((p) => p.id));
+  store.set("pins", [...S.pins]);
+}
+async function loadReportPins(reports: Report[]) {
+  if (!pinsSynced) {
+    pinsSynced = true;
+    const localIds = store.get<string[]>("pins", []);
+    try {
+      const res = await api<{ pins: PinnedReport[] }>("/reports/pins/sync", { method: "POST", body: { ids: localIds } });
+      applyServerPins(res.pins);
+      return;
+    } catch {
+      pinsSynced = false;
+    }
+  } else {
+    try {
+      const res = await api<{ pins: PinnedReport[] }>("/reports/pins");
+      applyServerPins(res.pins);
+      return;
+    } catch { /* fallback to report.pinned flags */ }
+  }
+  const serverPinned = reports.filter((x) => x.pinned).map((x) => x.id);
+  if (serverPinned.length) {
+    for (const id of serverPinned) S.pins.add(id);
+    store.set("pins", [...S.pins]);
+  }
+}
 /**
  * Everything except the config and the list: after first paint at boot, and after each vault change.
  * Each part renders when it arrives, so one slow call does not hold back the others.
@@ -227,7 +257,7 @@ function loadRest() {
   return Promise.all([
     later(api<{ lanes: Lane[] }>("/board").then((b) => { S.board = b.lanes; }, () => { S.board = null; }).finally(() => { S.boardLoaded = true; })),
     later(api<{ items: Lint[] }>("/lints").then((l) => { S.lints = l.items; S.lintsAt = Date.now() / 1000; })),
-    later(api<{ reports: Report[] }>("/reports").then((r) => { S.reports = r.reports; }).finally(() => { S.reportsLoaded = true; })),
+    later(api<{ reports: Report[] }>("/reports").then(async (r) => { S.reports = r.reports; await loadReportPins(r.reports); }).finally(() => { S.reportsLoaded = true; })),
     later(api<{ actions: Mod[] }>("/mods").then((m) => { S.mods = m.actions; })),
     ...bases.map((b) => later(loadBase(b).catch((e) => { S.baseData.delete(b); throw e; }))),
   ]);
@@ -1530,7 +1560,25 @@ document.addEventListener("click", (e) => {
     case "copycode": copy(a.closest(".block")?.querySelector("pre")?.innerText ?? "", "Code copied"); break;
     case "addtodo": { const n = S.byPath.get(S.path); if (n) addToTodo(n, false); break; }
     case "more": if (isM()) openSheet(); else openNoteMenu(a); break;
-    case "pin": if (rep) { S.pins.has(rep.id) ? S.pins.delete(rep.id) : S.pins.add(rep.id); store.set("pins", [...S.pins]); render(); } break;
+    case "pin":
+      if (rep) {
+        const nextPinned = !S.pins.has(rep.id);
+        if (nextPinned) S.pins.add(rep.id); else S.pins.delete(rep.id);
+        store.set("pins", [...S.pins]);
+        render();
+        api<{ id: string; pinned: boolean; pins: PinnedReport[] }>(`/reports/${encodeURIComponent(rep.id)}/pin`, { method: "POST", body: { pinned: nextPinned } })
+          .then((res) => {
+            applyServerPins(res.pins);
+            rep.pinned = res.pinned;
+            render();
+          }, (err) => {
+            if (nextPinned) S.pins.delete(rep.id); else S.pins.add(rep.id);
+            store.set("pins", [...S.pins]);
+            render();
+            toast("Pin failed: " + err.message, { err: true });
+          });
+      }
+      break;
     case "rwide": setReportWide(!S.reportWide); break;
     case "linknote": if (rep) copy(`[${rep.title}](${rawUrl(rep)})`, "Link copied"); break;
     case "attach":
