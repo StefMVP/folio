@@ -5,8 +5,8 @@ use crate::index::VaultIndex;
 use crate::lint::run_lints;
 use crate::mods::{run_mod_action, PublicModAction, PublicModView};
 use crate::reports::{
-    discover_reports, enrich_pins, load_pinned_reports, now_unix_secs, save_pinned_reports,
-    set_pin, sync_pins, PinnedReport, ReportEntry,
+    discover_reports, enrich_report_state, load_report_state, now_unix_secs, save_report_state,
+    set_pin, set_saved, sync_pins, ReportEntry, ReportKeepState, ReportState,
 };
 use crate::vault::{
     atomic_write, move_to_trash, resolve_vault_path, rewrite_wikilinks,
@@ -38,7 +38,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub index: Arc<RwLock<VaultIndex>>,
     pub reports: Arc<RwLock<Vec<ReportEntry>>>,
-    pub report_pins: Arc<RwLock<Vec<PinnedReport>>>,
+    pub report_state: Arc<RwLock<ReportState>>,
     pub events: broadcast::Sender<String>,
 }
 
@@ -51,16 +51,16 @@ impl AppState {
             &config.effective_report_ignore(),
         );
         let pins_path = config.resolved_pinned_reports_path();
-        let mut pins = load_pinned_reports(&pins_path);
-        if enrich_pins(&mut pins, &reports) {
-            let _ = save_pinned_reports(&pins_path, &pins);
+        let mut report_state = load_report_state(&pins_path);
+        if enrich_report_state(&mut report_state, &reports) {
+            let _ = save_report_state(&pins_path, &report_state);
         }
         let (events, _) = broadcast::channel(128);
         Self {
             config: Arc::new(config),
             index: Arc::new(RwLock::new(index)),
             reports: Arc::new(RwLock::new(reports)),
-            report_pins: Arc::new(RwLock::new(pins)),
+            report_state: Arc::new(RwLock::new(report_state)),
             events,
         }
     }
@@ -120,8 +120,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/mods/{id}/run", post(post_run_mod))
         .route("/reports", get(get_reports))
         .route("/reports/pins", get(get_report_pins))
+        .route("/reports/saved", get(get_report_saved))
         .route("/reports/pins/sync", post(post_sync_report_pins))
         .route("/reports/{id}/pin", post(post_pin_report))
+        .route("/reports/{id}/save", post(post_save_report))
         .route("/reports/{id}/raw", get(get_report_raw))
         .route("/attachments", post(upload_attachment))
         .route("/attachments/{*path}", get(get_attachment))
@@ -1035,24 +1037,41 @@ async fn post_run_mod(
 
 async fn get_reports(State(state): State<AppState>) -> impl IntoResponse {
     let mut reps = state.refresh_reports().await;
-    let pins = {
-        let mut pins_guard = state.report_pins.write().await;
-        if enrich_pins(&mut pins_guard, &reps) {
+    let report_state = {
+        let mut guard = state.report_state.write().await;
+        if enrich_report_state(&mut guard, &reps) {
             let pins_path = state.config.resolved_pinned_reports_path();
-            let _ = save_pinned_reports(&pins_path, &pins_guard);
+            let _ = save_report_state(&pins_path, &guard);
         }
-        pins_guard.clone()
+        guard.clone()
     };
-    let pinned_ids: std::collections::HashSet<&str> = pins.iter().map(|p| p.id.as_str()).collect();
+    let pinned_ids: std::collections::HashSet<&str> =
+        report_state.pins.iter().map(|p| p.id.as_str()).collect();
+    let saved_ids: std::collections::HashSet<&str> =
+        report_state.saved.iter().map(|s| s.id.as_str()).collect();
     for r in &mut reps {
-        r.pinned = pinned_ids.contains(r.id.as_str());
+        let keep_state = ReportKeepState::from_flags(
+            pinned_ids.contains(r.id.as_str()),
+            saved_ids.contains(r.id.as_str()),
+        );
+        r.pinned = keep_state.is_pinned();
+        r.saved = keep_state.is_saved();
+        r.keep_state = keep_state;
     }
     Json(serde_json::json!({ "reports": reps }))
 }
 
 async fn get_report_pins(State(state): State<AppState>) -> impl IntoResponse {
-    let pins = state.report_pins.read().await.clone();
-    Json(serde_json::json!({ "pins": pins }))
+    let report_state = state.report_state.read().await.clone();
+    Json(serde_json::json!({
+        "pins": report_state.pins,
+        "saved": report_state.saved,
+    }))
+}
+
+async fn get_report_saved(State(state): State<AppState>) -> impl IntoResponse {
+    let saved = state.report_state.read().await.saved.clone();
+    Json(serde_json::json!({ "saved": saved }))
 }
 
 #[derive(Deserialize)]
@@ -1070,17 +1089,47 @@ async fn post_pin_report(
         reps = state.refresh_reports().await;
     }
     let pins_path = state.config.resolved_pinned_reports_path();
-    let mut pins_guard = state.report_pins.write().await;
-    let mut next_pins = pins_guard.clone();
-    set_pin(&mut next_pins, &id, req.pinned, &reps, now_unix_secs());
-    if let Err(e) = save_pinned_reports(&pins_path, &next_pins) {
+    let mut guard = state.report_state.write().await;
+    let mut next_state = guard.clone();
+    set_pin(&mut next_state.pins, &id, req.pinned, &reps, now_unix_secs());
+    if let Err(e) = save_report_state(&pins_path, &next_state) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
-    *pins_guard = next_pins.clone();
+    *guard = next_state.clone();
     Json(serde_json::json!({
         "id": id,
         "pinned": req.pinned,
-        "pins": next_pins,
+        "pins": next_state.pins,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SaveReportReq {
+    saved: bool,
+}
+
+async fn post_save_report(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SaveReportReq>,
+) -> Response {
+    let mut reps = state.reports.read().await.clone();
+    if req.saved && !reps.iter().any(|r| r.id == id) {
+        reps = state.refresh_reports().await;
+    }
+    let pins_path = state.config.resolved_pinned_reports_path();
+    let mut guard = state.report_state.write().await;
+    let mut next_state = guard.clone();
+    set_saved(&mut next_state.saved, &id, req.saved, &reps, now_unix_secs());
+    if let Err(e) = save_report_state(&pins_path, &next_state) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    *guard = next_state.clone();
+    Json(serde_json::json!({
+        "id": id,
+        "saved": req.saved,
+        "saved_reports": next_state.saved,
     }))
     .into_response()
 }
@@ -1097,16 +1146,20 @@ async fn post_sync_report_pins(
 ) -> Response {
     let reps = state.reports.read().await.clone();
     let pins_path = state.config.resolved_pinned_reports_path();
-    let mut pins_guard = state.report_pins.write().await;
-    let mut next_pins = pins_guard.clone();
-    let changed = sync_pins(&mut next_pins, &req.ids, &reps, now_unix_secs());
+    let mut guard = state.report_state.write().await;
+    let mut next_state = guard.clone();
+    let changed = sync_pins(&mut next_state.pins, &req.ids, &reps, now_unix_secs());
     if changed {
-        if let Err(e) = save_pinned_reports(&pins_path, &next_pins) {
+        if let Err(e) = save_report_state(&pins_path, &next_state) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
         }
-        *pins_guard = next_pins.clone();
+        *guard = next_state.clone();
     }
-    Json(serde_json::json!({ "pins": next_pins })).into_response()
+    Json(serde_json::json!({
+        "pins": next_state.pins,
+        "saved": next_state.saved,
+    }))
+    .into_response()
 }
 
 async fn get_report_raw(

@@ -13,8 +13,13 @@ type Lane = { name: string; cards: Card[] };
 type Lint = { id: string; kind: string; severity: string; title: string; detail: string; path: string; fixable: boolean; action: string };
 type Mod = { id: string; label: string; placement: string[] };
 type ModView = { id: string; label: string; kind: string; url?: string };
-type Report = { id: string; title: string; rel_path: string; root_label: string; mtime: number; size: number; pinned?: boolean };
+type ReportKeepState = "unmarked" | "saved" | "pinned" | "pinned_and_saved";
+type Report = { id: string; title: string; rel_path: string; root_label: string; mtime: number; size: number; pinned?: boolean; saved?: boolean; keep_state?: ReportKeepState };
 type PinnedReport = { id: string; abs_path: string; rel_path: string; pinned_at: number };
+type SavedReport = { id: string; abs_path: string; rel_path: string; saved_at: number };
+const REPORT_PILLS = ["All", "Pinned", "Saved", "24h"] as const;
+type ReportPill = (typeof REPORT_PILLS)[number];
+const isReportPill = (s: string): s is ReportPill => (REPORT_PILLS as readonly string[]).includes(s);
 type BaseView = { name: string; columns: { key: string; label: string }[]; rows: Record<string, string>[] };
 type Base = { path: string; views: BaseView[] };
 type Cfg = { inbox_folder: string; board_path: string; attachments_folder: string; hidden_paths: string[]; pinned_paths?: string[]; capture_default?: string | null; time_format?: string; views?: ModView[] };
@@ -80,6 +85,9 @@ const I = {
   dl: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>',
   out: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5v3.5H3V5h3.5"/></svg>',
   pin: '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M10 1.5 14.5 6l-1.6.6-2.8 2.8.3 3.1-1.1 1.1-2.6-2.6L3 14.7l-.7-.7 3.7-3.7-2.6-2.6L4.5 6.6l3.1.3 2.8-2.8z"/></svg>',
+  pinOff: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M10 1.8 14.2 6l-1.5.6-2.7 2.7.3 3-1 1-2.5-2.5L3 14.5l-.6-.6 3.7-3.7-2.5-2.5 1-1 3 .3 2.7-2.7z"/></svg>',
+  bookmark: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M4 2.5h8v11l-4-2.8-4 2.8z"/></svg>',
+  bookmarkFill: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M4 2.5h8v11l-4-2.8-4 2.8z"/></svg>',
   expand: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>',
   wide: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2.5h3.5V6M13.5 2.5 9.5 6.5M6 13.5H2.5V10M2.5 13.5l4-4"/></svg>',
   play: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M5 3.2v9.6L13 8z"/></svg>',
@@ -107,11 +115,12 @@ const S = {
   sel: null as string | null, inboxQ: "",
   lane: 0, adding: null as number | null,
   baseView: "", baseQ: "",
-  reportSel: null as string | null, reportQ: "", reportPill: "All", mReport: "list" as "list" | "preview", reportWide: false,
+  reportSel: null as string | null, reportQ: "", reportPill: "All" as ReportPill, mReport: "list" as "list" | "preview", reportWide: false,
   dialog: null as string | null, sheet: false, drawer: false, outline: false,
   capDest: { kind: "note" } as CapDest,
   folders: store.get<Record<string, boolean>>("folders", {}),
   pins: new Set<string>(store.get<string[]>("pins", [])),
+  saved: new Set<string>(),
   dirty: false, loaded: false,
 };
 
@@ -214,33 +223,35 @@ async function loadAll() {
   setIndex(index.notes, index.bases);
 }
 let pinsSynced = false;
-function applyServerPins(pins: PinnedReport[]) {
+function applyServerPins(pins: PinnedReport[], saved?: SavedReport[]) {
   S.pins = new Set(pins.map((p) => p.id));
   store.set("pins", [...S.pins]);
+  if (saved !== undefined) S.saved = new Set(saved.map((s) => s.id));
 }
 async function loadReportPins(reports: Report[]) {
+  const serverPinned = new Set(reports.filter((x) => x.pinned).map((x) => x.id));
+  const serverSaved = new Set(reports.filter((x) => x.saved).map((x) => x.id));
   if (!pinsSynced) {
     pinsSynced = true;
-    const localIds = store.get<string[]>("pins", []);
-    try {
-      const res = await api<{ pins: PinnedReport[] }>("/reports/pins/sync", { method: "POST", body: { ids: localIds } });
-      applyServerPins(res.pins);
-      return;
-    } catch {
-      pinsSynced = false;
+    const migrated = store.get<boolean>("pinsMigrated", false);
+    const localIds = migrated ? [] : store.get<string[]>("pins", []);
+    const unsynced = localIds.filter((id) => !serverPinned.has(id));
+    if (unsynced.length) {
+      try {
+        const res = await api<{ pins: PinnedReport[]; saved?: SavedReport[] }>("/reports/pins/sync", { method: "POST", body: { ids: unsynced } });
+        applyServerPins(res.pins, res.saved);
+        store.set("pinsMigrated", true);
+        return;
+      } catch {
+        pinsSynced = false;
+      }
+    } else {
+      store.set("pinsMigrated", true);
     }
-  } else {
-    try {
-      const res = await api<{ pins: PinnedReport[] }>("/reports/pins");
-      applyServerPins(res.pins);
-      return;
-    } catch { /* fallback to report.pinned flags */ }
   }
-  const serverPinned = reports.filter((x) => x.pinned).map((x) => x.id);
-  if (serverPinned.length) {
-    for (const id of serverPinned) S.pins.add(id);
-    store.set("pins", [...S.pins]);
-  }
+  S.pins = serverPinned;
+  S.saved = serverSaved;
+  store.set("pins", [...S.pins]);
 }
 /**
  * Everything except the config and the list: after first paint at boot, and after each vault change.
@@ -1115,18 +1126,65 @@ function vBase(): [string, string] {
 }
 
 /* ---------- views: reports ---------- */
+function reportKeepState(id: string): ReportKeepState {
+  const pinned = S.pins.has(id);
+  const saved = S.saved.has(id);
+  if (pinned && saved) return "pinned_and_saved";
+  if (pinned) return "pinned";
+  if (saved) return "saved";
+  return "unmarked";
+}
+function isReportPinned(state: ReportKeepState): boolean {
+  return state === "pinned" || state === "pinned_and_saved";
+}
+function isReportSaved(state: ReportKeepState): boolean {
+  return state === "saved" || state === "pinned_and_saved";
+}
 function filteredReports() {
   let list = S.reports;
-  if (S.reportPill === "Pinned") list = list.filter((r) => S.pins.has(r.id));
-  if (S.reportPill === "24h") list = list.filter((r) => Date.now() / 1000 - r.mtime <= 86400);
+  switch (S.reportPill) {
+    case "All": break;
+    case "Pinned": list = list.filter((r) => isReportPinned(reportKeepState(r.id))); break;
+    case "Saved": list = list.filter((r) => isReportSaved(reportKeepState(r.id))); break;
+    case "24h": list = list.filter((r) => Date.now() / 1000 - r.mtime <= 86400); break;
+    default: { const _exhaustive: never = S.reportPill; return _exhaustive; }
+  }
   const q = S.reportQ.toLowerCase();
   if (q) list = list.filter((r) => (r.title + " " + r.rel_path).toLowerCase().includes(q));
-  return list;
+  return [...list].sort((a, b) => Number(isReportPinned(reportKeepState(b.id))) - Number(isReportPinned(reportKeepState(a.id))));
 }
 const rawUrl = (r: Report) => `/api/reports/${encodeURIComponent(r.id)}/raw`;
 function reportItems() {
   const list = filteredReports();
-  return list.map((x) => `<button class="ritem${x.id === S.reportSel && !isM() ? " on" : ""}" data-report="${esc(x.id)}"><div class="rt">${esc(x.title)}${S.pins.has(x.id) ? `<span style="color:var(--ter)">${I.pin}</span>` : ""}</div><div class="rm"><span>${esc(x.root_label)}</span><span>·</span><span>${ago(x.mtime)}</span></div></button>`).join("") || `<div class="sw-empty">No reports match</div>`;
+  return list.map((x) => {
+    const keep = reportKeepState(x.id);
+    const flags = (isReportPinned(keep) ? `<span class="rflag pin" title="Pinned to top">${I.pin}</span>` : "")
+      + (isReportSaved(keep) ? `<span class="rflag save" title="Saved (kept during cleanup)">${icon(I.bookmarkFill, 12)}</span>` : "");
+    return `<button class="ritem${x.id === S.reportSel && !isM() ? " on" : ""}" data-report="${esc(x.id)}"><div class="rt"><span class="rt-t">${esc(x.title)}</span>${flags ? `<span class="rflags">${flags}</span>` : ""}</div><div class="rm"><span>${esc(x.root_label)}</span><span>·</span><span>${ago(x.mtime)}</span></div></button>`;
+  }).join("") || `<div class="sw-empty">No reports match</div>`;
+}
+function syncReportControls() {
+  const list = $("#ritems");
+  if (list) list.innerHTML = reportItems();
+  const r = S.reports.find((x) => x.id === S.reportSel);
+  if (!r) return;
+  const keep = reportKeepState(r.id);
+  const pinned = isReportPinned(keep);
+  const saved = isReportSaved(keep);
+  const pinBtn = $<HTMLButtonElement>('.rbar [data-act="pin"]');
+  if (pinBtn) {
+    pinBtn.setAttribute("aria-pressed", String(pinned));
+    pinBtn.setAttribute("aria-label", pinned ? "Unpin from top" : "Pin to top");
+    pinBtn.title = pinned ? "Unpin from top" : "Pin to top (also kept during cleanup)";
+    pinBtn.innerHTML = pinned ? icon(I.pin, 14) : I.pinOff;
+  }
+  const saveBtn = $<HTMLButtonElement>('.rbar [data-act="savereport"]');
+  if (saveBtn) {
+    saveBtn.setAttribute("aria-pressed", String(saved));
+    saveBtn.setAttribute("aria-label", saved ? "Unsave report" : "Save report");
+    saveBtn.title = saved ? "Saved (kept during cleanup) — click to unsave" : "Save report (keep during cleanup)";
+    saveBtn.innerHTML = saved ? I.bookmarkFill : I.bookmark;
+  }
 }
 function setReportWide(on: boolean) {
   S.reportWide = on;
@@ -1135,22 +1193,28 @@ function setReportWide(on: boolean) {
 }
 function vReports(): [string, string] {
   if (!S.reportsLoaded) return [`${expandBtn}<span class="title">Reports</span>`, `<div class="boot">Loading…</div>`];
-  if (!S.reportSel || !S.reports.some((r) => r.id === S.reportSel)) S.reportSel = S.reports[0]?.id ?? null;
+  if (!S.reportSel || !S.reports.some((r) => r.id === S.reportSel)) S.reportSel = filteredReports()[0]?.id ?? S.reports[0]?.id ?? null;
   const r = S.reports.find((x) => x.id === S.reportSel);
   const listHtml = `<div class="rlist">
       <label class="filter">${I.search}<input id="rq" placeholder="Search reports" value="${esc(S.reportQ)}" autocomplete="off" spellcheck="false"></label>
-      <div class="rpills">${["All", "Pinned", "24h"].map((p) => `<button data-rpill="${p}" class="${p === S.reportPill ? "on" : ""}">${p}</button>`).join("")}</div>
+      <div class="rpills">${REPORT_PILLS.map((p) => `<button data-rpill="${p}" class="${p === S.reportPill ? "on" : ""}">${p}</button>`).join("")}</div>
       <div class="ritems" id="ritems">${reportItems()}</div></div>`;
+  const keep = r ? reportKeepState(r.id) : "unmarked";
+  const pinned = isReportPinned(keep);
+  const saved = isReportSaved(keep);
   const prev = r
     ? `<div class="rprev"><div class="rbar">
       <button class="btn ghost desk-only r-back" data-act="rwide" title="Show sidebars (Esc)">${icon(I.back, 14)}Reports</button>
       <span class="mono path desk-only">${esc(r.rel_path)}</span>
-      <button class="btn ghost" data-act="pin" aria-pressed="${S.pins.has(r.id)}">${I.pin}<span class="desk-only">${S.pins.has(r.id) ? "Unpin" : "Pin"}</span></button>
-      <button class="btn ghost" data-act="linknote">${I.link}<span class="desk-only">Copy link</span><span class="mtop-only">Link</span></button>
-      <button class="btn ghost" data-act="attach">${icon(I.todo, 14)}<span class="desk-only">Attach to TODO</span><span class="mtop-only">Attach</span></button>
-      <a class="btn ghost desk-only" href="${rawUrl(r)}" download="${esc(r.rel_path.split("/").pop() ?? "report.html")}">${I.dl}Download HTML</a>
-      <button class="btn ghost desk-only r-exp" data-act="rwide" title="Full width (F)">${I.wide}Expand</button>
-      <a class="btn" href="${rawUrl(r)}" target="_blank" rel="noopener" style="margin-left:auto">${I.out}Open</a></div>
+      <div class="racts">
+        <button class="iconbtn ract" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin from top" : "Pin to top"}" title="${pinned ? "Unpin from top" : "Pin to top (also kept during cleanup)"}">${pinned ? icon(I.pin, 14) : I.pinOff}</button>
+        <button class="iconbtn ract" data-act="savereport" aria-pressed="${saved}" aria-label="${saved ? "Unsave report" : "Save report"}" title="${saved ? "Saved (kept during cleanup) — click to unsave" : "Save report (keep during cleanup)"}">${saved ? I.bookmarkFill : I.bookmark}</button>
+        <button class="iconbtn ract" data-act="linknote" aria-label="Copy link" title="Copy link">${I.link}</button>
+        <button class="iconbtn ract" data-act="attach" aria-label="Attach to TODO" title="Attach to TODO">${icon(I.todo, 15)}</button>
+        <a class="iconbtn ract desk-only" href="${rawUrl(r)}" download="${esc(r.rel_path.split("/").pop() ?? "report.html")}" aria-label="Download HTML" title="Download HTML">${I.dl}</a>
+        <button class="iconbtn ract desk-only r-exp" data-act="rwide" aria-label="Expand" title="Full width (F)">${I.wide}</button>
+      </div>
+      <a class="btn r-open" href="${rawUrl(r)}" target="_blank" rel="noopener">${I.out}Open</a></div>
       <div class="paper-wrap"><iframe class="rframe" title="${esc(r.title)}" src="${rawUrl(r)}" sandbox="allow-scripts allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe></div></div>`
     : `<div class="rprev"><div class="rempty">No reports found</div></div>`;
   const segM = `<div class="seg" id="mrseg"><button data-mr="list" class="${S.mReport === "list" ? "on" : ""}">List</button><button data-mr="preview" class="${S.mReport === "preview" ? "on" : ""}">Preview</button></div>`;
@@ -1451,8 +1515,7 @@ function softRender() {
     if (!meta) return; // deleted or moved elsewhere: keep what is on screen
     if (!d || d.sha !== meta.sha256) ensureEditor();
   } else if (S.view === "reports") {
-    const list = $("#ritems");
-    if (list) list.innerHTML = reportItems(); else render();
+    if ($("#ritems") || $(".rbar")) syncReportControls(); else render();
     if (S.dialog === "lints") renderLints();
   } else {
     const f = document.activeElement as HTMLInputElement | null;
@@ -1528,7 +1591,7 @@ document.addEventListener("click", (e) => {
   if (d.act === "addtask") { e.preventDefault(); startAdd(+d.lane!); return; }
   if (d.lane && a.closest(".lanes")) { S.lane = +d.lane; S.adding = null; setQ("lane", laneNames()[S.lane]); render(); return; }
   if (d.itab) { S.baseView = d.itab; setQ("view", d.itab); render(); return; }
-  if (d.rpill) { S.reportPill = d.rpill; render(); return; }
+  if (d.rpill && isReportPill(d.rpill)) { S.reportPill = d.rpill; render(); return; }
   if (d.report) { S.reportSel = d.report; S.mReport = "preview"; setQ("r", d.report); render(isM()); return; }
   if (d.mr) { S.mReport = d.mr as "list" | "preview"; render(true); return; }
   if (d.sw) { swGo(+d.sw); return; }
@@ -1565,17 +1628,36 @@ document.addEventListener("click", (e) => {
         const nextPinned = !S.pins.has(rep.id);
         if (nextPinned) S.pins.add(rep.id); else S.pins.delete(rep.id);
         store.set("pins", [...S.pins]);
-        render();
+        syncReportControls();
         api<{ id: string; pinned: boolean; pins: PinnedReport[] }>(`/reports/${encodeURIComponent(rep.id)}/pin`, { method: "POST", body: { pinned: nextPinned } })
           .then((res) => {
             applyServerPins(res.pins);
             rep.pinned = res.pinned;
-            render();
+            syncReportControls();
+            toast(nextPinned ? "Pinned to top" : "Unpinned");
           }, (err) => {
             if (nextPinned) S.pins.delete(rep.id); else S.pins.add(rep.id);
             store.set("pins", [...S.pins]);
-            render();
+            syncReportControls();
             toast("Pin failed: " + err.message, { err: true });
+          });
+      }
+      break;
+    case "savereport":
+      if (rep) {
+        const nextSaved = !S.saved.has(rep.id);
+        if (nextSaved) S.saved.add(rep.id); else S.saved.delete(rep.id);
+        syncReportControls();
+        api<{ id: string; saved: boolean; saved_reports: SavedReport[] }>(`/reports/${encodeURIComponent(rep.id)}/save`, { method: "POST", body: { saved: nextSaved } })
+          .then((res) => {
+            S.saved = new Set(res.saved_reports.map((s) => s.id));
+            rep.saved = res.saved;
+            syncReportControls();
+            toast(nextSaved ? "Saved — kept during cleanup" : "Removed from saved");
+          }, (err) => {
+            if (nextSaved) S.saved.delete(rep.id); else S.saved.add(rep.id);
+            syncReportControls();
+            toast("Save failed: " + err.message, { err: true });
           });
       }
       break;

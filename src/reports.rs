@@ -8,6 +8,39 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportKeepState {
+    #[default]
+    Unmarked,
+    Saved,
+    Pinned,
+    PinnedAndSaved,
+}
+
+impl ReportKeepState {
+    pub fn from_flags(pinned: bool, saved: bool) -> Self {
+        match (pinned, saved) {
+            (false, false) => Self::Unmarked,
+            (false, true) => Self::Saved,
+            (true, false) => Self::Pinned,
+            (true, true) => Self::PinnedAndSaved,
+        }
+    }
+
+    pub fn is_pinned(self) -> bool {
+        matches!(self, Self::Pinned | Self::PinnedAndSaved)
+    }
+
+    pub fn is_saved(self) -> bool {
+        matches!(self, Self::Saved | Self::PinnedAndSaved)
+    }
+
+    pub fn is_protected(self) -> bool {
+        !matches!(self, Self::Unmarked)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportEntry {
     pub id: String,
@@ -17,6 +50,8 @@ pub struct ReportEntry {
     pub mtime: i64,
     pub size: u64,
     pub pinned: bool,
+    pub saved: bool,
+    pub keep_state: ReportKeepState,
     #[serde(skip)]
     pub abs_path: PathBuf,
 }
@@ -31,10 +66,22 @@ pub struct PinnedReport {
     pub pinned_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct PinnedReportsFile {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedReport {
+    pub id: String,
     #[serde(default)]
-    pins: Vec<PinnedReport>,
+    pub abs_path: String,
+    #[serde(default)]
+    pub rel_path: String,
+    pub saved_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ReportState {
+    #[serde(default)]
+    pub pins: Vec<PinnedReport>,
+    #[serde(default)]
+    pub saved: Vec<SavedReport>,
 }
 
 pub fn now_unix_secs() -> i64 {
@@ -44,22 +91,23 @@ pub fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn load_pinned_reports(path: &Path) -> Vec<PinnedReport> {
+pub fn load_report_state(path: &Path) -> ReportState {
     let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+        return ReportState::default();
     };
-    if let Ok(file) = serde_json::from_str::<PinnedReportsFile>(&raw) {
-        return file.pins;
+    if let Ok(state) = serde_json::from_str::<ReportState>(&raw) {
+        return state;
     }
-    serde_json::from_str::<Vec<PinnedReport>>(&raw).unwrap_or_default()
+    let pins = serde_json::from_str::<Vec<PinnedReport>>(&raw).unwrap_or_default();
+    ReportState {
+        pins,
+        saved: Vec::new(),
+    }
 }
 
-pub fn save_pinned_reports(path: &Path, pins: &[PinnedReport]) -> Result<(), String> {
-    let payload = PinnedReportsFile {
-        pins: pins.to_vec(),
-    };
-    let mut json = serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("serialize pins: {e}"))?;
+pub fn save_report_state(path: &Path, state: &ReportState) -> Result<(), String> {
+    let mut json = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("serialize report state: {e}"))?;
     json.push('\n');
     atomic_write(path, json.as_bytes())
 }
@@ -82,6 +130,32 @@ pub fn enrich_pins(pins: &mut [PinnedReport], reports: &[ReportEntry]) -> bool {
         }
     }
     changed
+}
+
+/// Enrich saved report entries with `abs_path` and `rel_path` when their ID matches a discovered report.
+/// Preserves unknown IDs untouched. Returns `true` if any entry was updated.
+pub fn enrich_saved(saved: &mut [SavedReport], reports: &[ReportEntry]) -> bool {
+    let mut changed = false;
+    for item in saved.iter_mut() {
+        if let Some(rep) = reports.iter().find(|r| r.id == item.id) {
+            let abs = rep.abs_path.to_string_lossy();
+            if item.abs_path != abs.as_ref() {
+                item.abs_path = abs.into_owned();
+                changed = true;
+            }
+            if item.rel_path != rep.rel_path {
+                item.rel_path = rep.rel_path.clone();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+pub fn enrich_report_state(state: &mut ReportState, reports: &[ReportEntry]) -> bool {
+    let pins_changed = enrich_pins(&mut state.pins, reports);
+    let saved_changed = enrich_saved(&mut state.saved, reports);
+    pins_changed || saved_changed
 }
 
 /// Set or unset a report pin in-place, enriching path metadata if the report is discovered.
@@ -117,6 +191,42 @@ pub fn set_pin(
         }
     } else {
         pins.retain(|p| p.id != id);
+    }
+}
+
+/// Set or unset a saved report entry in-place, enriching path metadata if the report is discovered.
+pub fn set_saved(
+    saved: &mut Vec<SavedReport>,
+    id: &str,
+    is_saved: bool,
+    reports: &[ReportEntry],
+    now: i64,
+) {
+    let id = id.trim();
+    if id.is_empty() {
+        return;
+    }
+    if is_saved {
+        if let Some(existing) = saved.iter_mut().find(|s| s.id == id) {
+            if let Some(rep) = reports.iter().find(|r| r.id == id) {
+                existing.abs_path = rep.abs_path.to_string_lossy().into_owned();
+                existing.rel_path = rep.rel_path.clone();
+            }
+        } else {
+            let (abs_path, rel_path) = reports
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| (r.abs_path.to_string_lossy().into_owned(), r.rel_path.clone()))
+                .unwrap_or_default();
+            saved.push(SavedReport {
+                id: id.to_string(),
+                abs_path,
+                rel_path,
+                saved_at: now,
+            });
+        }
+    } else {
+        saved.retain(|s| s.id != id);
     }
 }
 
@@ -257,6 +367,8 @@ pub fn discover_reports(vault: &Path, extra_roots: &[PathBuf], ignore: &[String]
                 mtime,
                 size: meta.len(),
                 pinned: false,
+                saved: false,
+                keep_state: ReportKeepState::Unmarked,
                 abs_path: entry.path().to_path_buf(),
             });
         }
@@ -283,7 +395,12 @@ fn extract_html_title_from_html(head: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::extract_html_title_from_html;
+    use super::{
+        enrich_report_state, extract_html_title_from_html, load_report_state, save_report_state,
+        set_pin, set_saved, ReportEntry, ReportKeepState, ReportState,
+    };
+    use std::path::PathBuf;
+    use tempfile::TempDir;
 
     #[test]
     fn decodes_named_and_numeric_html_entities() {
@@ -323,5 +440,78 @@ mod tests {
             extract_html_title_from_html("<title>&nbsp;  &#160;\n</title>"),
             None
         );
+    }
+
+    #[test]
+    fn loads_legacy_pins_and_persists_pins_and_saved_independently() {
+        let dir = TempDir::new().unwrap();
+        let state_path = dir.path().join("pinned-reports.json");
+
+        // Legacy object without "saved" key loads cleanly with empty saved list
+        std::fs::write(
+            &state_path,
+            r#"{"pins":[{"id":"aaa111222333","abs_path":"","rel_path":"","pinned_at":100}]}"#,
+        )
+        .unwrap();
+        let mut state = load_report_state(&state_path);
+        assert_eq!(state.pins.len(), 1);
+        assert!(state.saved.is_empty());
+
+        let rep_a = ReportEntry {
+            id: "aaa111222333".into(),
+            title: "Alpha".into(),
+            rel_path: "alpha/report.html".into(),
+            root_label: "reports".into(),
+            mtime: 200,
+            size: 10,
+            pinned: false,
+            saved: false,
+            keep_state: ReportKeepState::Unmarked,
+            abs_path: PathBuf::from("/tmp/alpha/report.html"),
+        };
+        let rep_b = ReportEntry {
+            id: "bbb444555666".into(),
+            title: "Beta".into(),
+            rel_path: "beta/report.html".into(),
+            root_label: "reports".into(),
+            mtime: 300,
+            size: 20,
+            pinned: false,
+            saved: false,
+            keep_state: ReportKeepState::Unmarked,
+            abs_path: PathBuf::from("/tmp/beta/report.html"),
+        };
+        let reports = vec![rep_a, rep_b];
+
+        // Save beta without pinning it, enrich both
+        set_saved(&mut state.saved, "bbb444555666", true, &reports, 500);
+        assert!(enrich_report_state(&mut state, &reports));
+        assert_eq!(state.pins[0].abs_path, "/tmp/alpha/report.html");
+        assert_eq!(state.saved.len(), 1);
+        assert_eq!(state.saved[0].abs_path, "/tmp/beta/report.html");
+        assert_eq!(state.saved[0].rel_path, "beta/report.html");
+        assert_eq!(state.saved[0].saved_at, 500);
+
+        // Save and reload round-trip
+        save_report_state(&state_path, &state).unwrap();
+        let reloaded = load_report_state(&state_path);
+        assert_eq!(reloaded, state);
+
+        // Unpinning alpha leaves saved beta untouched, and unsaving beta leaves pins untouched
+        let mut next: ReportState = reloaded;
+        set_pin(&mut next.pins, "aaa111222333", false, &reports, 600);
+        assert!(next.pins.is_empty());
+        assert_eq!(next.saved.len(), 1);
+        set_saved(&mut next.saved, "bbb444555666", false, &reports, 601);
+        assert!(next.saved.is_empty());
+
+        assert_eq!(ReportKeepState::from_flags(false, false), ReportKeepState::Unmarked);
+        assert!(!ReportKeepState::Unmarked.is_protected());
+        assert_eq!(ReportKeepState::from_flags(false, true), ReportKeepState::Saved);
+        assert!(ReportKeepState::Saved.is_saved() && !ReportKeepState::Saved.is_pinned() && ReportKeepState::Saved.is_protected());
+        assert_eq!(ReportKeepState::from_flags(true, false), ReportKeepState::Pinned);
+        assert!(ReportKeepState::Pinned.is_pinned() && !ReportKeepState::Pinned.is_saved() && ReportKeepState::Pinned.is_protected());
+        assert_eq!(ReportKeepState::from_flags(true, true), ReportKeepState::PinnedAndSaved);
+        assert!(ReportKeepState::PinnedAndSaved.is_pinned() && ReportKeepState::PinnedAndSaved.is_saved());
     }
 }

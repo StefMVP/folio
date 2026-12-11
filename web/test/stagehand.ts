@@ -43,7 +43,8 @@ put("IDEAS.base", `filters:\n  and:\n    - file.inFolder("Ideas")\nproperties:\n
 put("TODO.md", "---\nkanban-plugin: board\n---\n\n## Backlog\n\n- [ ] [[Projects/Alpha|Alpha kickoff]]\n- [ ] Draft the release notes #writing\n\n## TODO\n\n- [ ] Fix the sync edge case #dev 📅 2030-01-15\n- [ ] Review pull requests #dev\n\n## Done\n\n- [x] Ship the first build\n\n## File to note\n\n");
 put("PROMPTS.md", "# PROMPTS\n\nReusable prompt snippets.\n", now - 8 * day);
 put("SCRATCH.md", "# SCRATCH\n\nQuick scratchpad.\n", now - 9 * day);
-put("reports/status.html", "<!doctype html><html><head><title>Status report</title></head><body style=\"font:14px sans-serif;padding:24px\"><h1>Status</h1><p>All checks pass.</p></body></html>");
+put("reports/status.html", "<!doctype html><html><head><title>Status report</title></head><body style=\"font:14px sans-serif;padding:24px\"><h1>Status</h1><p>All checks pass.</p></body></html>", now - 60);
+put("reports/baseline.html", "<!doctype html><html><head><title>Baseline report</title></head><body style=\"font:14px sans-serif;padding:24px\"><h1>Baseline</h1><p>Earlier snapshot.</p></body></html>", now - 3600);
 mkdirSync(join(vault, "attachments"), { recursive: true });
 copyFileSync(join(here, "fixture", "chart.jpg"), join(vault, "attachments", "chart.jpg"));
 copyFileSync(join(here, "fixture", "clip.webm"), join(vault, "attachments", "clip.webm"));
@@ -290,9 +291,37 @@ async function desktop() {
 
     // Reports
     await open(page, "/reports", ".rframe");
-    const rep = await page.evaluate(() => ({ src: document.querySelector(".rframe")!.getAttribute("src"), sandbox: document.querySelector(".rframe")!.getAttribute("sandbox"), items: document.querySelectorAll(".ritem").length }));
-    await page.waitForTimeout(1000);
-    check(rep.items === 1 && !!rep.src?.startsWith("/api/reports/") && rep.sandbox === "allow-scripts allow-popups allow-downloads", "Reports: sandboxed iframe preview of the discovered report");
+    const rep = await page.evaluate(() => ({
+      src: document.querySelector(".rframe")!.getAttribute("src"),
+      sandbox: document.querySelector(".rframe")!.getAttribute("sandbox"),
+      items: document.querySelectorAll(".ritem").length,
+      order: [...document.querySelectorAll(".ritem .rt-t")].map((e) => (e as HTMLElement).innerText.trim()),
+      pills: [...document.querySelectorAll(".rpills button")].map((b) => (b as HTMLElement).innerText.trim()),
+      iconOnlyText: [...document.querySelectorAll(".rbar .ract")].map((b) => (b as HTMLElement).innerText.trim()).filter(Boolean),
+      iconAria: [...document.querySelectorAll(".rbar .ract")].every((b) => !!b.getAttribute("aria-label") && !!b.getAttribute("title")),
+    }));
+    await page.waitForTimeout(400);
+    check(rep.items === 2 && !!rep.src?.startsWith("/api/reports/") && rep.sandbox === "allow-scripts allow-popups allow-downloads", "Reports: sandboxed iframe preview of discovered reports");
+    check(rep.pills.join() === "All,Pinned,Saved,24h" && rep.iconOnlyText.length === 0 && rep.iconAria, `Reports toolbar: icon-only actions with aria-label/title, pills ${rep.pills.join("/")}`);
+    check(rep.order[0] === "Status report" && rep.order[1] === "Baseline report", `Reports initial order: ${rep.order.join(" → ")}`);
+    // Select the older report, Save it (stays below newer report), then Pin it (moves to top)
+    await clickSel(page, '.ritem:nth-child(2)', 350);
+    await clickSel(page, '.rbar [data-act="savereport"]', 350);
+    const afterSave = await page.evaluate(() => ({
+      pressed: document.querySelector('.rbar [data-act="savereport"]')?.getAttribute("aria-pressed"),
+      order: [...document.querySelectorAll(".ritem .rt-t")].map((e) => (e as HTMLElement).innerText.trim()),
+    }));
+    check(afterSave.pressed === "true" && afterSave.order[0] === "Status report" && afterSave.order[1] === "Baseline report", "Saving a report marks it saved without pinning it to the top");
+    await clickSel(page, '[data-rpill="Saved"]', 250);
+    const savedList = await page.evaluate(() => [...document.querySelectorAll(".ritem .rt-t")].map((e) => (e as HTMLElement).innerText.trim()));
+    check(savedList.join() === "Baseline report", `Saved pill filters saved reports (${savedList.join(", ")})`);
+    await clickSel(page, '[data-rpill="All"]', 250);
+    await clickSel(page, '.rbar [data-act="pin"]', 350);
+    const afterPin = await page.evaluate(() => ({
+      pressed: document.querySelector('.rbar [data-act="pin"]')?.getAttribute("aria-pressed"),
+      order: [...document.querySelectorAll(".ritem .rt-t")].map((e) => (e as HTMLElement).innerText.trim()),
+    }));
+    check(afterPin.pressed === "true" && afterPin.order[0] === "Baseline report", `Pinning holds report to top (${afterPin.order.join(" → ")})`);
     await audit(page, "07-desktop-reports");
 
     // Quick switcher

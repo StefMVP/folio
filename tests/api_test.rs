@@ -526,3 +526,176 @@ async fn report_pins_persist_toggle_sync_and_enrich_across_restarts() {
     assert!(reloaded_pins.iter().any(|p| p["id"] == later_id));
     assert!(reloaded_pins.iter().any(|p| p["id"] == "deadbeefcafe"));
 }
+
+#[tokio::test]
+async fn report_saved_persists_enriches_and_stays_independent_from_pins() {
+    let (vault_dir, _) = setup_vault();
+    let extra_dir = TempDir::new().unwrap();
+    let pins_path = extra_dir.path().join("pinned-reports.json");
+    let r1_path = extra_dir.path().join("alpha.html");
+    let r2_path = extra_dir.path().join("beta.html");
+    fs::write(&r1_path, "<!doctype html><title>Alpha Report</title>").unwrap();
+    fs::write(&r2_path, "<!doctype html><title>Beta Report</title>").unwrap();
+
+    let cfg = Config {
+        vault: vault_dir.path().to_path_buf(),
+        report_roots: vec![extra_dir.path().to_path_buf()],
+        pinned_reports_path: Some(pins_path.clone()),
+        ..Config::default()
+    };
+    let app = build_router(AppState::new(cfg.clone()));
+
+    let list = json_body(get(&app, "/api/reports", &[]).await).await;
+    let reports = list["reports"].as_array().unwrap();
+    let alpha_id = reports
+        .iter()
+        .find(|r| r["rel_path"] == "alpha.html")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let beta_id = reports
+        .iter()
+        .find(|r| r["rel_path"] == "beta.html")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Save alpha (without pinning)
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/reports/{alpha_id}/save"))
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"saved":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let save_resp = json_body(r).await;
+    assert_eq!(save_resp["id"], alpha_id);
+    assert_eq!(save_resp["saved"], true);
+    let saved_arr = save_resp["saved_reports"].as_array().unwrap();
+    assert_eq!(saved_arr.len(), 1);
+    assert_eq!(saved_arr[0]["id"], alpha_id);
+    assert_eq!(saved_arr[0]["abs_path"], r1_path.to_string_lossy().as_ref());
+    assert_eq!(saved_arr[0]["rel_path"], "alpha.html");
+    assert!(saved_arr[0]["saved_at"].as_i64().unwrap() > 0);
+
+    // Pin beta (without saving)
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/reports/{beta_id}/pin"))
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"pinned":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // GET /api/reports reflects independent pinned/saved flags and explicit keep_state
+    let list2 = json_body(get(&app, "/api/reports", &[]).await).await;
+    let alpha2 = list2["reports"].as_array().unwrap().iter().find(|r| r["id"] == alpha_id).unwrap();
+    let beta2 = list2["reports"].as_array().unwrap().iter().find(|r| r["id"] == beta_id).unwrap();
+    assert_eq!(alpha2["pinned"], false);
+    assert_eq!(alpha2["saved"], true);
+    assert_eq!(alpha2["keep_state"], "saved");
+    assert_eq!(beta2["pinned"], true);
+    assert_eq!(beta2["saved"], false);
+    assert_eq!(beta2["keep_state"], "pinned");
+
+    // GET /api/reports/pins exposes both pins and saved; GET /api/reports/saved exposes saved
+    let pins_and_saved = json_body(get(&app, "/api/reports/pins", &[]).await).await;
+    assert_eq!(pins_and_saved["pins"].as_array().unwrap().len(), 1);
+    assert_eq!(pins_and_saved["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(pins_and_saved["saved"][0]["id"], alpha_id);
+    let saved_only = json_body(get(&app, "/api/reports/saved", &[]).await).await;
+    assert_eq!(saved_only["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(saved_only["saved"][0]["id"], alpha_id);
+
+    // Pinning then unpinning alpha keeps it saved
+    for body in [r#"{"pinned":true}"#, r#"{"pinned":false}"#] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/reports/{alpha_id}/pin"))
+                    .header("X-Folio", "1")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    // Legacy pin sync preserves saved entries
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post("/api/reports/pins/sync")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"ids":["deadbeefcafe"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let sync_resp = json_body(r).await;
+    assert_eq!(sync_resp["saved"].as_array().unwrap().len(), 1);
+    assert_eq!(sync_resp["saved"][0]["id"], alpha_id);
+
+    // Save an ID before the file exists, then verify enrichment when file appears
+    let later_path = extra_dir.path().join("later-saved.html");
+    let later_id = folio::vault::sha256_str(&later_path.to_string_lossy())[..12].to_string();
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/reports/{later_id}/save"))
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"saved":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    fs::write(&later_path, "<!doctype html><title>Later Saved</title>").unwrap();
+    let list3 = json_body(get(&app, "/api/reports", &[]).await).await;
+    let later3 = list3["reports"].as_array().unwrap().iter().find(|r| r["id"] == later_id).unwrap();
+    assert_eq!(later3["saved"], true);
+
+    // Restart reloads both pins and saved with enriched paths
+    let restarted = build_router(AppState::new(cfg));
+    let reloaded = json_body(get(&restarted, "/api/reports/pins", &[]).await).await;
+    let reloaded_saved = reloaded["saved"].as_array().unwrap();
+    assert_eq!(reloaded_saved.len(), 2);
+    let later_saved = reloaded_saved.iter().find(|s| s["id"] == later_id).unwrap();
+    assert_eq!(later_saved["abs_path"], later_path.to_string_lossy().as_ref());
+    assert_eq!(later_saved["rel_path"], "later-saved.html");
+
+    // Unsave alpha leaves later_id saved
+    let r = restarted
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/reports/{alpha_id}/save"))
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"saved":false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let unsaved = json_body(r).await;
+    assert_eq!(unsaved["saved"], false);
+    assert_eq!(unsaved["saved_reports"].as_array().unwrap().len(), 1);
+    assert_eq!(unsaved["saved_reports"][0]["id"], later_id);
+}
