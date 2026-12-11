@@ -43,13 +43,17 @@ put("IDEAS.base", `filters:\n  and:\n    - file.inFolder("Ideas")\nproperties:\n
 put("TODO.md", "---\nkanban-plugin: board\n---\n\n## Backlog\n\n- [ ] [[Projects/Alpha|Alpha kickoff]]\n- [ ] Draft the release notes #writing\n\n## TODO\n\n- [ ] Fix the sync edge case #dev 📅 2030-01-15\n- [ ] Review pull requests #dev\n\n## Done\n\n- [x] Ship the first build\n\n## File to note\n\n");
 put("PROMPTS.md", "# PROMPTS\n\nReusable prompt snippets.\n", now - 8 * day);
 put("SCRATCH.md", "# SCRATCH\n\nQuick scratchpad.\n", now - 9 * day);
+const longPinPath = "Reference/Long pinned architecture decision note title that wraps beyond two lines in the sidebar.md";
+const longPinTitle = "Long pinned architecture decision note title that wraps beyond two lines in the sidebar";
+put(longPinPath, fm(["reference"]) + `# ${longPinTitle}\n\nLong pinned note.\n`, now - 9 * day);
+put("Loose root memo.md", fm(["planning"]) + "# Loose root memo\n\nUnorganized root note.\n", now - 9 * day);
 put("reports/status.html", "<!doctype html><html><head><title>Status report</title></head><body style=\"font:14px sans-serif;padding:24px\"><h1>Status</h1><p>All checks pass.</p></body></html>", now - 60);
 put("reports/baseline.html", "<!doctype html><html><head><title>Baseline report</title></head><body style=\"font:14px sans-serif;padding:24px\"><h1>Baseline</h1><p>Earlier snapshot.</p></body></html>", now - 3600);
 mkdirSync(join(vault, "attachments"), { recursive: true });
 copyFileSync(join(here, "fixture", "chart.jpg"), join(vault, "attachments", "chart.jpg"));
 copyFileSync(join(here, "fixture", "clip.webm"), join(vault, "attachments", "clip.webm"));
 const cfgPath = join(tmp, "config.toml");
-writeFileSync(cfgPath, `vault = ${JSON.stringify(vault)}\npinned_paths = ["PROMPTS.md", "SCRATCH.md"]\n\n[[actions]]\nid = "stamp"\nlabel = "Sync"\nplacement = ["sidebar-footer", "kanban-mobile-header"]\ncommand = ["sh", "-c", "date >> mod-runs.log"]\ntimeout_secs = 10\n\n[[views]]\nid = "reports"\nlabel = "Reports"\nkind = "html-reports"\n`);
+writeFileSync(cfgPath, `vault = ${JSON.stringify(vault)}\npinned_paths = ["PROMPTS.md", "SCRATCH.md", ${JSON.stringify(longPinPath)}]\n\n[[actions]]\nid = "stamp"\nlabel = "Sync"\nplacement = ["sidebar-footer", "kanban-mobile-header"]\ncommand = ["sh", "-c", "date >> mod-runs.log"]\ntimeout_secs = 10\n\n[[views]]\nid = "reports"\nlabel = "Reports"\nkind = "html-reports"\n`);
 
 /* ---------- server ---------- */
 const port = await (async () => { const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); const p = s.port; s.stop(true); return p; })();
@@ -151,11 +155,58 @@ async function desktop() {
     check(c.mod === "Sync", `sidebar footer renders the mod from GET /api/mods (${JSON.stringify(c.mod)})`);
     check(c.badge === String(lintCount), `lint badge shows GET /api/lints count (${c.badge} = ${lintCount})`);
     check(c.dots === 0 && c.filterFirst && c.placeholder === "Filter inbox…" && c.rows === inboxCount, `Inbox: Filter inbox… on top, ${c.rows} rows, 0 dots`);
-    const pins = await page.evaluate(() => ({
-      nav: [...document.querySelectorAll("#nav [data-nav-pin]")].map((a) => (a as HTMLElement).innerText.trim()),
-      treeRoot: [...document.querySelectorAll("#tree > a.file")].map((a) => (a as HTMLElement).innerText.trim()),
-    }));
-    check(pins.nav.join() === "Prompts,Scratch" && pins.treeRoot.length === 0, `pinned notes appear in #nav below Reports (${pins.nav.join(", ")}) and not duplicated in #tree`);
+    const pins = await page.evaluate((lp: string) => {
+      const nav = [...document.querySelectorAll("#nav [data-nav-pin]")].map((a) => (a as HTMLElement).innerText.trim());
+      const treeRoot = [...document.querySelectorAll("#tree > a.file")].map((a) => (a as HTMLElement).innerText.trim());
+      const unorgBtn = document.querySelector('#tree [data-fold="__unorganized__"]') as HTMLElement | null;
+      const scratch = document.querySelector('#nav [data-nav-pin="SCRATCH.md"]') as HTMLElement | null;
+      const longEl = document.querySelector(`#nav [data-nav-pin="${lp}"]`) as HTMLElement | null;
+      const hr = document.querySelector(".sb .hr") as HTMLElement | null;
+      const lbl = longEl?.querySelector(".lbl") as HTMLElement | null;
+      let textTop = 0, textBottom = 0;
+      const clipped = !!(lbl && getComputedStyle(lbl).overflowY === "hidden");
+      if (clipped && lbl) {
+        const tr = lbl.getBoundingClientRect();
+        textTop = tr.top; textBottom = tr.bottom;
+      } else if (longEl) {
+        const range = document.createRange();
+        if (lbl) range.selectNodeContents(lbl);
+        else {
+          const tn = [...longEl.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+          if (tn) range.selectNodeContents(tn);
+        }
+        const tr = range.getBoundingClientRect();
+        textTop = tr.top; textBottom = tr.bottom;
+      }
+      const sRect = scratch?.getBoundingClientRect();
+      const lRect = longEl?.getBoundingClientRect();
+      const hRect = hr?.getBoundingClientRect();
+      const lblRect = lbl?.getBoundingClientRect();
+      const lh = lbl ? parseFloat(getComputedStyle(lbl).lineHeight) : 0;
+      return {
+        nav, treeRoot,
+        unorgLabel: unorgBtn?.querySelector(".lbl")?.textContent?.trim() ?? unorgBtn?.textContent?.trim() ?? "",
+        unorgCount: unorgBtn?.querySelector(".n")?.textContent?.trim() ?? "",
+        unorgClosed: unorgBtn?.classList.contains("closed") ?? false,
+        hasLbl: !!lbl,
+        longTitle: longEl?.getAttribute("title") ?? "",
+        noOverlapAbove: !!(sRect && lRect && lRect.top >= sRect.bottom - 0.5 && textTop >= sRect.bottom - 0.5),
+        noOverlapBelow: !!(hRect && lRect && hRect.top >= lRect.bottom - 0.5 && textBottom <= hRect.top + 0.5),
+        insideBox: !!(lRect && lblRect && lblRect.top >= lRect.top - 0.5 && lblRect.bottom <= lRect.bottom + 0.5),
+        clampedTwoLines: !!(lbl && lblRect && lh > 0 && lblRect.height <= lh * 2 + 2 && lbl.scrollHeight > lbl.clientHeight + 1),
+      };
+    }, longPinPath);
+    check(pins.nav.length === 3 && pins.nav[0] === "Prompts" && pins.nav[1] === "Scratch" && pins.treeRoot.length === 0, `pinned notes appear in #nav below Reports and no bare root files appear in #tree (nav=${pins.nav.length}, treeRoot=${pins.treeRoot.length})`);
+    check(pins.unorgLabel === "Unorganized" && pins.unorgCount === "1" && pins.unorgClosed, `unorganized root note grouped under collapsed Unorganized fold (${JSON.stringify(pins.unorgLabel)}, count=${pins.unorgCount})`);
+    check(pins.hasLbl && pins.longTitle === longPinTitle && pins.noOverlapAbove && pins.noOverlapBelow && pins.insideBox && pins.clampedTwoLines, `long pinned title wraps cleanly capped at 2 lines with 0 overlap (above=${pins.noOverlapAbove}, below=${pins.noOverlapBelow}, inside=${pins.insideBox}, clamped=${pins.clampedTwoLines})`);
+    await clickSel(page, '#tree [data-fold="__unorganized__"]', 250);
+    const unorgExpanded = await page.evaluate(() => [...document.querySelectorAll('#tree [data-fold="__unorganized__"] + .files:not(.closed) a.file')].map((a) => (a as HTMLElement).innerText.trim()));
+    check(unorgExpanded.join() === "Loose root memo", `clicking Unorganized reveals root notes (${unorgExpanded.join(", ")})`);
+    await clickSel(page, '#tree [data-fold="__unorganized__"] + .files a.file', 300);
+    const rootOpened = await waitFor(page, `location.pathname === "/note/Loose%20root%20memo.md" && !document.querySelector('#tree [data-fold="__unorganized__"]')?.classList.contains("closed")`);
+    check(rootOpened, "clicking an unorganized root note opens it and keeps Unorganized expanded");
+    await open(page, "/inbox", "#ilist .r5");
+    await clickSel(page, '#tree [data-fold="__unorganized__"]', 200);
     await audit(page, "01-desktop-inbox");
 
     // Filter
@@ -264,7 +315,7 @@ async function desktop() {
     const focused = await page.evaluate(() => document.activeElement?.id);
     await page.type("Write e2e tests");
     await page.keyPress("Enter");
-    const added = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.raw === "Write e2e tests"));
+    const added = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.title === "Write e2e tests"));
     const inDom = await waitFor(page, `[...document.querySelectorAll('.col[data-col="1"] .card .tt')].some(e => e.textContent === "Write e2e tests") && document.activeElement?.id === "newtask"`);
     check(focused === "newtask" && added && inDom, "inline + adds a card to the lane (POST /api/board/add) and keeps the input open");
     await page.keyPress("Escape"); await page.waitForTimeout(200);
@@ -391,13 +442,27 @@ async function mobile() {
 
     // Mobile drawer opens and reaches pinned notes
     await clickSel(page, ".top [data-act=mnav]", 300);
-    const dr = await page.evaluate(() => ({
-      open: document.querySelector("#app")!.classList.contains("m-sb"),
-      pins: [...document.querySelectorAll("#nav [data-nav-pin]")].map((a) => (a as HTMLElement).innerText.trim()),
-    }));
-    check(dr.open && dr.pins.join() === "Prompts,Scratch", `mobile drawer opens with pinned notes (${dr.pins.join(", ")})`);
+    const dr = await page.evaluate((lp: string) => {
+      const scratch = document.querySelector('#nav [data-nav-pin="SCRATCH.md"]') as HTMLElement | null;
+      const longEl = document.querySelector(`#nav [data-nav-pin="${lp}"]`) as HTMLElement | null;
+      const hr = document.querySelector(".sb .hr") as HTMLElement | null;
+      const lbl = longEl?.querySelector(".lbl") as HTMLElement | null;
+      const sRect = scratch?.getBoundingClientRect();
+      const lRect = longEl?.getBoundingClientRect();
+      const hRect = hr?.getBoundingClientRect();
+      const lblRect = lbl?.getBoundingClientRect();
+      const lh = lbl ? parseFloat(getComputedStyle(lbl).lineHeight) : 0;
+      return {
+        open: document.querySelector("#app")!.classList.contains("m-sb"),
+        pins: [...document.querySelectorAll("#nav [data-nav-pin]")].map((a) => (a as HTMLElement).innerText.trim()),
+        noOverlap: !!(sRect && lRect && hRect && lblRect && lRect.top >= sRect.bottom - 0.5 && hRect.top >= lRect.bottom - 0.5 && lblRect.bottom <= lRect.bottom + 0.5),
+        clampedTwoLines: !!(lbl && lblRect && lh > 0 && lblRect.height <= lh * 2 + 2 && lbl.scrollHeight > lbl.clientHeight + 1),
+      };
+    }, longPinPath);
+    check(dr.open && dr.pins.length === 3 && dr.pins[0] === "Prompts" && dr.pins[1] === "Scratch" && dr.noOverlap && dr.clampedTwoLines, `mobile drawer opens with pinned notes wrapped cleanly at 2 lines (pins=${dr.pins.length}, noOverlap=${dr.noOverlap}, clamped=${dr.clampedTwoLines})`);
+    await audit(page, "11a-mobile-drawer");
     await clickSel(page, '#nav [data-nav-pin="PROMPTS.md"]', 350);
-    const pinOpen = await waitFor(page, `location.pathname === "/note/PROMPTS.md" && !document.querySelector("#app")!.classList.contains("m-sb")`);
+    const pinOpen = await waitFor(page, `location.pathname === "/note/PROMPTS.md" && !document.querySelector("#app")?.classList.contains("m-sb")`);
     const tabOn = await page.evaluate(() => [...document.querySelectorAll(".tabbar a.on")].map((a) => (a as HTMLElement).innerText.trim()));
     check(pinOpen && tabOn.length === 0, "mobile drawer opens pinned note, closes drawer, and does not falsely highlight Inbox");
     await clickSel(page, ".top [data-act=more]", 350);
@@ -460,7 +525,7 @@ async function mobile() {
     await clickSel(page, ".fab", 300);
     await page.type("Mobile task");
     await page.keyPress("Enter");
-    const added = await until(async () => (await get("/api/board")).lanes[0].cards.some((c: any) => c.raw === "Mobile task"));
+    const added = await until(async () => (await get("/api/board")).lanes[0].cards.some((c: any) => c.title === "Mobile task"));
     check(added, "mobile + adds a card inline");
     await page.keyPress("Escape");
 

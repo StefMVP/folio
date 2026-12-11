@@ -394,6 +394,7 @@ function setHtml(el: Element | null, html: string) {
   el.innerHTML = html;
 }
 const reportsMod = () => S.views.find((v) => v.kind === "html-reports");
+const UNORGANIZED_FOLD = "__unorganized__";
 function renderSidebar() {
   const n = { inbox: inboxNotes().length, kanban: openCards(), base: S.baseData.get(defaultBase())?.views[0]?.rows.length ?? 0, reports: S.reports.length };
   const rows: [View, string, string, string, number, boolean][] = [
@@ -404,13 +405,14 @@ function renderSidebar() {
   const rmod = reportsMod();
   if (rmod) rows.push(["reports", rmod.label, I.reports, "/reports", n.reports, S.view === "reports"]);
   const navHtml = rows
-    .map(([k, l, ic, href, c, on]) => `<a href="${href}" class="row${on ? " on" : ""}" data-nav-view="${k}">${ic}${esc(l)}<span class="n">${c}</span></a>`)
+    .map(([k, l, ic, href, c, on]) => `<a href="${href}" class="row${on ? " on" : ""}" data-nav-view="${k}">${ic}<span class="lbl">${esc(l)}</span><span class="n">${c}</span></a>`)
     .join("");
   const pinHtml = pinnedNotes()
     .map((p) => {
       const href = p.is_base ? "/base/" + encodePath(p.path) : "/note/" + encodePath(p.path);
       const on = (S.view === "editor" || S.view === "base") && S.path === p.path;
-      return `<a href="${href}" class="row${on ? " on" : ""}" data-nav-pin="${esc(p.path)}">${pinIcon(p.path)}${esc(unit(p.title))}</a>`;
+      const label = unit(p.title);
+      return `<a href="${href}" class="row${on ? " on" : ""}" data-nav-pin="${esc(p.path)}" title="${esc(label)}">${pinIcon(p.path)}<span class="lbl">${esc(label)}</span></a>`;
     })
     .join("");
   setHtml($("#nav"), navHtml + pinHtml);
@@ -437,16 +439,28 @@ function renderTree() {
     const on = (S.view === "editor" || S.view === "base") && S.path === x.path;
     return `<a href="${href}" class="row file${on ? " on" : ""}" title="${esc(x.path)}"><span>${esc(x.title)}</span></a>`;
   };
-  const folders = [...groups.keys()].sort((a, b) => a.localeCompare(b));
-  setHtml($("#tree"),
-    folders
-      .map((f) => {
-        const isOpen = S.folders[f] ?? (S.view === "editor" && S.path.startsWith(f + "/"));
-        const files = sorted(groups.get(f)!);
-        return `<button class="row fold${isOpen ? "" : " closed"}" data-fold="${esc(f)}">${I.chev}${esc(f)}<span class="n">${files.length}</span></button>
+  const renderFolder = (key: string, label: string, files: Note[], isOpen: boolean, extra = "") =>
+    `<button class="row fold${extra}${isOpen ? "" : " closed"}" data-fold="${esc(key)}" title="${esc(label)}">${I.chev}<span class="lbl">${esc(label)}</span><span class="n">${files.length}</span></button>
       <div class="files${isOpen ? "" : " closed"}"><div>${isOpen ? files.map(file).join("") : ""}</div></div>`;
-      })
-      .join("") + sorted(root).map((x) => file(x).replace('class="row file', 'style="padding-left:8px" class="row file')).join(""));
+  const folders = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  const folderHtml = folders
+    .map((f) => {
+      const isOpen = S.folders[f] ?? ((S.view === "editor" || S.view === "base") && S.path.startsWith(f + "/"));
+      return renderFolder(f, f, sorted(groups.get(f)!), isOpen);
+    })
+    .join("");
+  const rootFiles = sorted(root);
+  const rootHtml = rootFiles.length
+    ? (folderHtml ? '<div class="tree-hr"></div>' : "") +
+      renderFolder(
+        UNORGANIZED_FOLD,
+        "Unorganized",
+        rootFiles,
+        S.folders[UNORGANIZED_FOLD] ?? ((S.view === "editor" || S.view === "base") && rootFiles.some((x) => x.path === S.path)),
+        " unorg",
+      )
+    : "";
+  setHtml($("#tree"), folderHtml + rootHtml);
 }
 function renderTabbar() {
   const on = (k: string) => S.view === k || (k === "inbox" && S.view === "editor" && S.path.startsWith(inboxPrefix()));

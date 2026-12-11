@@ -40,21 +40,24 @@ main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--card
 .search:hover{border-color:#D9DCE1}
 .search span{flex:1;text-align:left;font-size:13px}
 .nav{padding:0 8px}
-.row{display:flex;align-items:center;gap:9px;height:30px;padding:0 8px;border-radius:6px;color:#3A3F48;font-size:13.5px;transition:background .12s;width:100%;text-align:left}
+.row{display:flex;align-items:center;gap:9px;min-height:30px;padding:5px 8px;border-radius:6px;color:#3A3F48;font-size:13.5px;line-height:1.35;transition:background .12s;width:100%;text-align:left}
 .row:hover{background:var(--hover)}
 .row.on{background:var(--sel);color:var(--ink);font-weight:500}
 .row.on svg{color:var(--ink)}
 .row svg{color:var(--mut)}
-.row .n{margin-left:auto;font-size:12px;color:var(--ter);font-variant-numeric:tabular-nums}
+.row .lbl{flex:1;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:break-word}
+.row .n{margin-left:auto;flex:none;font-size:12px;color:var(--ter);font-variant-numeric:tabular-nums}
 .hr{height:1px;background:var(--line);margin:10px 16px}
 .tree{flex:1;overflow:auto;padding:0 8px 12px}
+.tree-hr{height:1px;background:var(--line2);margin:6px 8px}
 .fold{color:#3A3F48;font-weight:500}
+.fold.unorg{color:var(--mut);font-weight:400}
 .fold .chev{transition:transform .2s var(--ease);color:var(--ter)}
 .fold.closed .chev{transform:rotate(-90deg)}
 .files{overflow:hidden;transition:grid-template-rows .25s var(--ease);display:grid;grid-template-rows:1fr;grid-template-columns:minmax(0,1fr)}
 .files.closed{grid-template-rows:0fr}
 .files>div{min-height:0}
-.file{padding-left:29px;font-size:13px;color:var(--mut);height:28px}
+.file{padding:0 8px 0 29px;font-size:13px;color:var(--mut);min-height:28px;height:28px}
 .file span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .file.on{color:var(--ink);background:var(--sel);font-weight:500}
 .foot{border-top:1px solid var(--line);padding:10px;display:flex;gap:5px;align-items:center}
@@ -373,8 +376,8 @@ tbody tr:hover{background:#FAFAFB;cursor:pointer}
   .app.m-sb .sb{transform:none;visibility:visible;transition:transform .28s var(--ease),visibility 0s;box-shadow:var(--pop)}
   .sbtop{padding:calc(10px + env(safe-area-inset-top)) 10px 10px 12px}
   .sbtop kbd{display:none}
-  .sb .row{height:38px;font-size:15px}
-  .sb .file{height:36px;font-size:14.5px}
+  .sb .row{min-height:38px;padding:7px 8px;font-size:15px}
+  .sb .file{min-height:36px;height:36px;padding:0 8px 0 29px;font-size:14.5px}
   .sb .foot{padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
   main{width:100%;max-width:100%;overflow:hidden}
   input,textarea,.mfil .filter input,.filter input,.addrow input,.cap-b textarea,.ed pre,.ed textarea{font-size:16px}
