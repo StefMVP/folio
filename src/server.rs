@@ -1261,7 +1261,135 @@ async fn handle_ws(mut socket: WebSocket, state: AppState) {
     }
 }
 
-async fn static_handler(uri: axum::http::Uri) -> Response {
+fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_spa_route(path: &str) -> bool {
+    let trimmed = path.trim_end_matches('/');
+    matches!(trimmed, "" | "inbox" | "todo" | "base" | "reports")
+        || path.starts_with("note/")
+        || path.starts_with("base/")
+        || path.starts_with("reports/")
+}
+
+fn has_unsafe_path_component(path: &str) -> bool {
+    path.contains('\\')
+        || path.split('/').any(|seg| seg == ".." || seg == ".")
+}
+
+fn find_report_or_asset(reports: &[ReportEntry], rel: &str) -> Option<(std::path::PathBuf, bool)> {
+    if let Some(rep) = reports.iter().find(|r| r.rel_path == rel) {
+        return Some((rep.abs_path.clone(), true));
+    }
+    let trimmed = rel.trim_end_matches('/');
+    if !trimmed.is_empty() && (rel.ends_with('/') || !trimmed.contains('.')) {
+        for index_name in ["report.html", "index.html"] {
+            let candidate = format!("{trimmed}/{index_name}");
+            if let Some(rep) = reports.iter().find(|r| r.rel_path == candidate) {
+                return Some((rep.abs_path.clone(), true));
+            }
+        }
+    }
+    if rel.contains('/') {
+        for rep in reports {
+            let Some((dir_rel, _)) = rep.rel_path.rsplit_once('/') else {
+                continue;
+            };
+            let prefix = format!("{dir_rel}/");
+            let Some(rest) = rel.strip_prefix(&prefix) else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let Some(rep_dir) = rep.abs_path.parent() else {
+                continue;
+            };
+            let Ok(canon_dir) = fs::canonicalize(rep_dir) else {
+                continue;
+            };
+            let Ok(canon_target) = fs::canonicalize(rep_dir.join(rest)) else {
+                continue;
+            };
+            if canon_target.starts_with(&canon_dir) && canon_target.is_file() {
+                return Some((canon_target, false));
+            }
+        }
+    }
+    None
+}
+
+async fn try_serve_direct_report(state: &AppState, raw_path: &str) -> Option<Response> {
+    if is_spa_route(raw_path) {
+        return None;
+    }
+    let rel = percent_decode_path(raw_path);
+    if rel.is_empty() || has_unsafe_path_component(&rel) {
+        return None;
+    }
+    let mut found = {
+        let reps = state.reports.read().await;
+        find_report_or_asset(&reps, &rel)
+    };
+    if found.is_none()
+        && (rel.ends_with(".html") || rel.ends_with(".htm") || rel.ends_with('/') || !rel.contains('.'))
+    {
+        let reps = state.refresh_reports().await;
+        found = find_report_or_asset(&reps, &rel);
+    }
+    let (abs, is_html) = found?;
+    match fs::read(&abs) {
+        Ok(bytes) if is_html => Some(
+            (
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (header::CACHE_CONTROL, "no-cache"),
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        "sandbox allow-scripts allow-downloads allow-popups",
+                    ),
+                ],
+                bytes,
+            )
+                .into_response(),
+        ),
+        Ok(bytes) => {
+            let mime = mime_guess::from_path(&abs).first_or_octet_stream();
+            Some(
+                (
+                    [
+                        (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                        (header::CACHE_CONTROL, "no-cache".to_string()),
+                    ],
+                    bytes,
+                )
+                    .into_response(),
+            )
+        }
+        Err(e) => Some((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()),
+    }
+}
+
+async fn static_handler(State(state): State<AppState>, uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let lookup = if path.is_empty() { "index.html" } else { path };
     if let Some(asset) = WebAssets::get(lookup) {
@@ -1284,6 +1412,9 @@ async fn static_handler(uri: axum::http::Uri) -> Response {
     // A missing bundle (old HTML after a deploy) must fail as a 404, not load the app HTML as a script.
     if path.starts_with("assets/") || path.starts_with("api/") {
         return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    if let Some(res) = try_serve_direct_report(&state, path).await {
+        return res;
     }
     match WebAssets::get("index.html") {
         Some(asset) => (

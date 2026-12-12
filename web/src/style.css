@@ -272,6 +272,7 @@ tbody tr:hover{background:#FAFAFB;cursor:pointer}
 .pane{display:flex;flex-direction:column;min-height:0;min-width:0;background:#fff}
 .abar{height:48px;flex:none;display:flex;align-items:center;gap:6px;padding:0 14px 0 16px;border-bottom:1px solid var(--line)}
 .abar .btn{height:28px;font-size:12.5px;padding:0 8px 0 10px}
+.abar .btn.ghost{height:30px;padding:0 11px;font-size:13px}
 .abar .btn kbd,.c5 .btn kbd{border:0;background:#F3F4F6;padding:3px 4px;font-size:10.5px;margin-left:2px}
 .abar .sp,.f5 .sp{flex:1}
 .nv{display:flex;align-items:center;gap:2px;color:var(--ter);font-size:12.5px;font-variant-numeric:tabular-nums}

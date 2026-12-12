@@ -709,7 +709,7 @@ function inboxPane() {
   const sel = S.sel ? S.byPath.get(S.sel) : undefined;
   const idf = ideasFolder();
   const abar = `<div class="abar">${expandBtn}<button class="btn" data-tri="todo">→ TODO<kbd>T</kbd></button>${idf ? `<button class="btn" data-tri="idea">→ ${esc(unit(idf))}<kbd>I</kbd></button>` : ""}<button class="btn" data-tri="file">File<kbd>F</kbd></button><button class="btn" data-tri="trash">Trash<kbd>⌫</kbd></button>
-    <span class="sp"></span>${sel ? `<span class="nv"><span>${all.indexOf(sel) + 1} / ${all.length}</span><button class="iconbtn" data-step="-1" aria-label="Previous">${I.up}</button><button class="iconbtn" data-step="1" aria-label="Next">${I.down}</button></span>` : ""}</div>`;
+    <span class="sp"></span>${sel ? `<button class="btn ghost desk-only" data-act="copylink">${I.link}Copy link</button><span class="nv"><span>${all.indexOf(sel) + 1} / ${all.length}</span><button class="iconbtn" data-step="-1" aria-label="Previous">${I.up}</button><button class="iconbtn" data-step="1" aria-label="Next">${I.down}</button></span>` : ""}</div>`;
   if (!sel) return abar + `<div class="izero"><b>Inbox zero</b>Nothing left to file</div>`;
   if (!S.docs.has(sel.path)) return abar + `<div class="pdoc"></div>`;
   return abar + `<div class="pdoc"><article class="doc">${docHtml(sel.path, metaHtml(sel, true))}</article></div>`;
@@ -1633,7 +1633,11 @@ document.addEventListener("click", (e) => {
     case "save": saveCapture(); break;
     case "doneedit": $<HTMLTextAreaElement>(".md.editing textarea")?.blur(); break;
     case "back": if (history.length > 1) history.back(); else go("/inbox"); break;
-    case "copylink": copy(location.origin + "/note/" + encodePath(S.path), "Link copied"); break;
+    case "copylink": {
+      const target = S.view === "inbox" ? S.sel : S.path;
+      if (target) copy(location.origin + "/note/" + encodePath(target), "Link copied");
+      break;
+    }
     case "copycode": copy(a.closest(".block")?.querySelector("pre")?.innerText ?? "", "Code copied"); break;
     case "addtodo": { const n = S.byPath.get(S.path); if (n) addToTodo(n, false); break; }
     case "more": if (isM()) openSheet(); else openNoteMenu(a); break;

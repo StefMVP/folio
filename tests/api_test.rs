@@ -699,3 +699,77 @@ async fn report_saved_persists_enriches_and_stays_independent_from_pins() {
     assert_eq!(unsaved["saved_reports"].as_array().unwrap().len(), 1);
     assert_eq!(unsaved["saved_reports"][0]["id"], later_id);
 }
+
+#[tokio::test]
+async fn direct_report_rel_path_serves_report_and_sibling_assets_without_hijacking_spa() {
+    let (vault_dir, _) = setup_vault();
+    let extra_dir = TempDir::new().unwrap();
+    let report_dir = extra_dir.path().join("clean-reader-2x-5x-10x-2026-12-12");
+    fs::create_dir_all(&report_dir).unwrap();
+    fs::write(
+        report_dir.join("report.html"),
+        "<!doctype html><title>Clean Reader</title><h1>Direct Report OK</h1>",
+    )
+    .unwrap();
+    fs::write(report_dir.join("chart.svg"), "<svg>ok</svg>").unwrap();
+    // Root index.html in a report root must not hijack Folio's own `/` or `/index.html`.
+    fs::write(
+        extra_dir.path().join("index.html"),
+        "<!doctype html><title>Shadow Index</title><h1>Should Not Hijack Root</h1>",
+    )
+    .unwrap();
+
+    let cfg = Config {
+        vault: vault_dir.path().to_path_buf(),
+        report_roots: vec![extra_dir.path().to_path_buf()],
+        pinned_reports_path: Some(vault_dir.path().join(".folio-test-pins.json")),
+        ..Config::default()
+    };
+    let app = build_router(AppState::new(cfg));
+
+    // Direct report path serves the report HTML with sandbox CSP
+    let r = get(&app, "/clean-reader-2x-5x-10x-2026-12-12/report.html", &[]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(header(&r, "content-type").starts_with("text/html"));
+    assert!(header(&r, "content-security-policy").contains("sandbox"));
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("Direct Report OK"));
+
+    // Directory path resolves report.html
+    let r = get(&app, "/clean-reader-2x-5x-10x-2026-12-12/", &[]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("Direct Report OK"));
+
+    // Sibling asset in the report directory serves with its MIME type
+    let r = get(&app, "/clean-reader-2x-5x-10x-2026-12-12/chart.svg", &[]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(header(&r, "content-type").contains("svg"));
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert_eq!(body, "<svg>ok</svg>");
+
+    // Newly written report after startup is discovered on demand
+    let live_dir = extra_dir.path().join("fresh-live-report");
+    fs::create_dir_all(&live_dir).unwrap();
+    fs::write(
+        live_dir.join("report.html"),
+        "<!doctype html><title>Fresh</title><h1>Live Discovered</h1>",
+    )
+    .unwrap();
+    let r = get(&app, "/fresh-live-report/report.html", &[]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert!(body.contains("Live Discovered"));
+
+    // `/` still serves Folio's SPA index.html, not the report root's index.html
+    let r = get(&app, "/", &[]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert!(!body.contains("Should Not Hijack Root"));
+    assert!(body.contains("<title>folio</title>"));
+
+    // Path traversal never escapes the report directory
+    let r = get(&app, "/clean-reader-2x-5x-10x-2026-12-12/../index.html", &[]).await;
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert!(!body.contains("Should Not Hijack Root"));
+}
