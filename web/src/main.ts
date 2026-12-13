@@ -872,8 +872,8 @@ function cardHtml(c: Card, li: number, ci: number, lane: string) {
   const b = cardBits(c);
   const done = c.checked || /done/i.test(lane);
   const target = c.target ? resolveLink(c.target) : null;
-  return `<div class="card" data-li="${li}" data-ci="${ci}">
-    <div class="bx"><div class="tt${done ? " done-t" : ""}${target ? " lnk" : ""}"${target ? ` data-open="${esc(target)}"` : ""}>${esc(b.t)}</div>
+  return `<div class="card${target ? " lnk" : ""}" data-li="${li}" data-ci="${ci}"${target ? ` data-open="${esc(target)}"` : ""}>
+    <div class="bx"><div class="tt${done ? " done-t" : ""}">${esc(b.t)}</div>
     ${b.tags.length || b.due ? `<div class="sm">${b.tags.map((t) => `<span>#${esc(t)}</span>`).join("")}${b.due && !done ? `<span>${b.due}</span>` : ""}</div>` : ""}</div>
     <button class="cmore" data-more="${li}:${ci}" aria-label="Card actions">${I.dots}</button></div>`;
 }
@@ -883,7 +883,7 @@ function vKanban(): [string, string] {
   const top = `${expandBtn}${mNavBtn}<span class="mono" style="font-size:13.5px;font-weight:500;color:var(--ink)">${name}</span><span class="sp"></span>${isM() ? `<span class="mods" id="kmods">${modButtons("kanban-mobile-header")}</span>` : ""}`;
   if (!lanes && !S.boardLoaded) return [top, `<div class="boot">Loading…</div>`];
   if (!lanes) return [top, `<div class="izero"><b>No board</b>${name} was not found in the vault</div>`];
-  const addrow = (i: number) => (S.adding === i ? `<div class="addrow"><input id="newtask" placeholder="New task" autocomplete="off" enterkeyhint="done"></div>` : "");
+  const addrow = (i: number) => (S.adding === i ? `<div class="addrow"><input id="newtask" aria-label="Task title" autocomplete="off" enterkeyhint="done"></div>` : "");
   if (isM()) {
     S.lane = Math.min(S.lane, Math.max(0, lanes.length - 1));
     const lane = lanes[S.lane];
@@ -907,12 +907,16 @@ async function addCard(li: number, title: string) {
   try {
     const r = await api<{ lanes: Lane[]; path?: string }>("/board/add", { method: "POST", body: { lane, title, create_note: true } });
     S.board = r.lanes;
-    if (r.path) void refreshAll();
+    S.adding = null;
+    if (r.path) {
+      void refreshAll();
+      openPath(r.path);
+      return;
+    }
     if (S.view === "kanban") {
       render();
       const c = $(`.card[data-li="${li}"][data-ci="0"]`);
       c?.classList.add("new");
-      $<HTMLInputElement>("#newtask")?.focus();
     }
   } catch (e) { toast("Could not add: " + (e as Error).message, { err: true }); }
 }
@@ -945,8 +949,12 @@ async function promoteCard(li: number, ci: number) {
   try {
     const r = await api<{ lanes: Lane[]; path?: string }>("/board/promote", { method: "POST", body: { lane, card_index: ci } });
     S.board = r.lanes;
+    if (r.path) {
+      void refreshAll();
+      openPath(r.path);
+      return;
+    }
     await refreshAll();
-    if (r.path) toast("Created note");
   } catch (e) { toast("Create note failed: " + (e as Error).message, { err: true }); }
 }
 
@@ -974,7 +982,7 @@ function openCardMenu(btn: HTMLElement) {
   const m = $("#cmenu")!;
   m.dataset.kind = "card";
   m.innerHTML =
-    (target ? `<button data-cm="open">Open note</button>` : `<button data-cm="promote">Create note</button>`) +
+    (target ? "" : `<button data-cm="promote">Create note</button>`) +
     S.board!.map((l, i) => (i === li ? "" : `<button data-cm="move" data-to="${i}">Move to ${esc(l.name)}</button>`)).join("") +
     `<hr><button data-cm="del" class="danger">Delete</button>`;
   placeMenu(m, btn.getBoundingClientRect());
@@ -990,7 +998,6 @@ function cardAction(btn: HTMLElement) {
   const [li, ci] = at;
   const c = S.board[li]?.cards[ci];
   if (!c) return;
-  if (act === "open") { const t = c.target && resolveLink(c.target); if (t) openPath(t); }
   if (act === "promote") promoteCard(li, ci);
   if (act === "move") { const to = +btn.dataset.to!; moveCard(li, ci, to, 0); toast(`Moved to ${S.board[to].name}`); }
   if (act === "del") removeCard(li, ci);
@@ -1583,7 +1590,8 @@ document.addEventListener("click", (e) => {
   if (chk) return toggleCheck(chk);
   const editMd = tg.closest(DOC_CONTROLS + ",.ed") ? null : tg.closest<HTMLElement>(".md:not(.editing) .blk") ?? docArea(tg)?.querySelector<HTMLElement>(".md:not(.editing)");
   if (editMd) return void (hasTextSelection() || startEdit(editMd, !editMd.dataset.b && e.clientY < editMd.getBoundingClientRect().top));
-  const opn = tg.closest<HTMLElement>("[data-open]"); if (opn) return openPath(opn.dataset.open!);
+  const opn = tg.closest(".cmore") ? null : tg.closest<HTMLElement>("[data-open]");
+  if (opn) return openPath(opn.dataset.open!);
   const row = tg.closest<HTMLElement>("tr[data-row]"); if (row?.dataset.row) return openPath(row.dataset.row);
   const a = tg.closest<HTMLElement>("[data-act],[data-fold],[data-lane],[data-itab],[data-rpill],[data-report],[data-mr],[data-sw],[data-fix],[data-sheet],[data-sfolder],[data-more],[data-cm],[data-mod],[data-head],#capseg button");
   if (menuFor && !(a && (a.dataset.more || a.dataset.cm))) closeMenu();

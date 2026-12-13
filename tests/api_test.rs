@@ -773,3 +773,48 @@ async fn direct_report_rel_path_serves_report_and_sibling_assets_without_hijacki
     let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
     assert!(!body.contains("Should Not Hijack Root"));
 }
+
+#[tokio::test]
+async fn board_add_and_empty_capture_do_not_duplicate_title_in_body() {
+    let (_dir, state) = setup_vault();
+    let app = build_router(state);
+
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post("/api/board/add")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"lane":"TODO","title":"Buy milk","create_note":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let added = json_body(r).await;
+    let path = added["path"].as_str().unwrap();
+
+    let note = json_body(get(&app, &format!("/api/notes/{}", path.replace(' ', "%20")), &[]).await).await;
+    let content = note["content"].as_str().unwrap();
+    let body_after_fm = content.split_once("\n---\n").map(|(_, b)| b.trim()).unwrap_or("");
+    assert_eq!(body_after_fm, "# Buy milk", "title must not be duplicated in the note body");
+
+    // Capture with explicit body keeps the body
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post("/api/capture")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"title":"With details","body":"Line one.","kind":"todo"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let cap = json_body(r).await;
+    let cap_path = cap["path"].as_str().unwrap();
+    let cap_note = json_body(get(&app, &format!("/api/notes/{}", cap_path.replace(' ', "%20")), &[]).await).await;
+    let cap_after_fm = cap_note["content"].as_str().unwrap().split_once("\n---\n").map(|(_, b)| b.trim()).unwrap_or("");
+    assert_eq!(cap_after_fm, "# With details\n\nLine one.");
+}

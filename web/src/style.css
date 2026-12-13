@@ -488,8 +488,8 @@ tbody tr:hover{background:#FAFAFB;cursor:pointer}
 .btn[aria-busy=true]{opacity:.55;pointer-events:none}
 .board{grid-template-columns:repeat(var(--lanes,4),minmax(220px,1fr));overflow-x:auto}
 .board.empty{display:block}
-.card .tt.lnk{cursor:pointer}
-.card .tt.lnk:hover{color:var(--acc)}
+.card.lnk{cursor:pointer}
+.card.lnk:hover .tt{color:var(--acc)}
 .card.ghost{position:fixed;z-index:70;pointer-events:none;box-shadow:var(--pop);transform:rotate(1.2deg);cursor:grabbing}
 .card.ph{opacity:.35}
 .dropline{height:2px;border-radius:1px;background:var(--acc);margin:-4px 2px}

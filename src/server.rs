@@ -774,16 +774,20 @@ fn write_inbox_note(
         fm.push_str(&format!("source_url: {u}\n"));
     }
     fm.push_str("---\n\n");
-    fm.push_str(&format!("# {stem}\n\n"));
+    fm.push_str(&format!("# {stem}\n"));
     let body_text = if !body_in.trim().is_empty() {
-        body_in.trim().to_string()
-    } else if let Some(db) = derived_body {
-        db
+        Some(body_in.trim().to_string())
     } else {
-        format!("{derived_title}\n")
+        derived_body
     };
-    fm.push_str(body_text.trim());
-    fm.push('\n');
+    if let Some(body) = body_text {
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            fm.push('\n');
+            fm.push_str(trimmed);
+            fm.push('\n');
+        }
+    }
 
     atomic_write(&full, fm.as_bytes())?;
     Ok((rel, derived_title, fm))

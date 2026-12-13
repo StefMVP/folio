@@ -312,13 +312,22 @@ async function desktop() {
     check(k.cols === 4 && k.chk === 0 && k.more === k.cards, `Kanban: ${k.cols} lanes, 0 checkboxes, ••• on all ${k.cards} cards`);
     await audit(page, "05-desktop-kanban");
     await clickSel(page, '[data-act=addtask][data-lane="1"]');
-    const focused = await page.evaluate(() => document.activeElement?.id);
+    const inp = await page.evaluate(() => ({ id: document.activeElement?.id, ph: document.getElementById("newtask")?.getAttribute("placeholder") }));
     await page.type("Write e2e tests");
     await page.keyPress("Enter");
     const added = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.title === "Write e2e tests"));
-    const inDom = await waitFor(page, `[...document.querySelectorAll('.col[data-col="1"] .card .tt')].some(e => e.textContent === "Write e2e tests") && document.activeElement?.id === "newtask"`);
-    check(focused === "newtask" && added && inDom, "inline + adds a card to the lane (POST /api/board/add) and keeps the input open");
-    await page.keyPress("Escape"); await page.waitForTimeout(200);
+    const opened = await waitFor(page, `location.pathname.endsWith("/Inbox/Write%20e2e%20tests.md") && document.querySelector(".doc .md h1")?.textContent === "Write e2e tests"`);
+    const bodyBlks = await page.evaluate(() => document.querySelectorAll(".doc .md .blk").length);
+    check(inp.id === "newtask" && !inp.ph && added && opened && bodyBlks === 1, "inline + has no placeholder, adds card, opens note automatically, and does not duplicate title in body");
+    await open(page, "/todo", ".board .card");
+    const cardTarget = await page.evaluate(() => {
+      const c = [...document.querySelectorAll('.col[data-col="1"] .card')].find((e) => e.textContent?.includes("Write e2e tests"));
+      return c?.getAttribute("data-open") ?? null;
+    });
+    await clickSel(page, '.col[data-col="1"] .card[data-open]');
+    const clickedOpen = await waitFor(page, `location.pathname.startsWith("/note/")`);
+    check(!!cardTarget && clickedOpen, "clicking a card opens its note directly");
+    await open(page, "/todo", ".board .card");
     const from = await page.evaluate(() => { const c = [...document.querySelectorAll('.col[data-col="0"] .card')].find(e => e.textContent!.includes("Draft the release notes"))!; const r = c.getBoundingClientRect(); return { x: r.left + 30, y: r.top + 14 }; });
     const to = await page.evaluate(() => { const r = document.querySelector('.col[data-col="2"] .card')!.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height * 0.65 }; });
     await page.dragAndDrop(from.x, from.y, to.x, to.y, { steps: 12, delay: 10 });
@@ -330,7 +339,7 @@ async function desktop() {
     const moveBtn = await page.evaluate(() => { const b = [...document.querySelectorAll("#cmenu.on button")].find((x) => x.textContent === "Move to File to note")!; const r = b.getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; });
     await page.click(moveBtn.x, moveBtn.y);
     const menuMoved = await until(async () => (await get("/api/board")).lanes[3].cards.length === 1);
-    check(menu.includes("Move to File to note") && menu.includes("Delete") && menuMoved, `••• menu moves a card (${menu.join(", ")})`);
+    check(!menu.includes("Open note") && menu.includes("Move to File to note") && menu.includes("Delete") && menuMoved, `••• menu omits Open note and moves a card (${menu.join(", ")})`);
 
     // Base table
     await open(page, "/base/IDEAS.base", "table tbody tr");
