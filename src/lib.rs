@@ -5,6 +5,7 @@ pub mod config;
 pub mod index;
 pub mod lint;
 pub mod mods;
+pub mod report_media;
 pub mod reports;
 pub mod server;
 pub mod vault;

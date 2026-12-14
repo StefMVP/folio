@@ -1232,7 +1232,7 @@ function vReports(): [string, string] {
         <button class="iconbtn ract" data-act="savereport" aria-pressed="${saved}" aria-label="${saved ? "Unsave report" : "Save report"}" title="${saved ? "Saved (kept during cleanup) — click to unsave" : "Save report (keep during cleanup)"}">${saved ? I.bookmarkFill : I.bookmark}</button>
         <button class="iconbtn ract" data-act="linknote" aria-label="Copy link" title="Copy link">${I.link}</button>
         <button class="iconbtn ract" data-act="attach" aria-label="Attach to TODO" title="Attach to TODO">${icon(I.todo, 15)}</button>
-        <a class="iconbtn ract desk-only" href="${rawUrl(r)}" download="${esc(r.rel_path.split("/").pop() ?? "report.html")}" aria-label="Download HTML" title="Download HTML">${I.dl}</a>
+        <a class="iconbtn ract desk-only" href="${rawUrl(r)}?original=1" download="${esc(r.rel_path.split("/").pop() ?? "report.html")}" aria-label="Download HTML" title="Download HTML">${I.dl}</a>
         <button class="iconbtn ract desk-only r-exp" data-act="rwide" aria-label="Expand" title="Full width (F)">${I.wide}</button>
       </div>
       <a class="btn r-open" href="${rawUrl(r)}" target="_blank" rel="noopener">${I.out}Open</a></div>

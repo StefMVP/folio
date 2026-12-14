@@ -9,6 +9,7 @@ repository = "https://github.com/StefMVP/folio"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws", "multipart"] }
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 diffy = "0.4"

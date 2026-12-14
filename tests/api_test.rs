@@ -1057,3 +1057,121 @@ async fn report_sidecar_assets_support_http_range_head_and_block_traversal() {
     assert_eq!(d_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(d_416.headers().get("content-range").unwrap(), "bytes */100");
 }
+
+#[tokio::test]
+async fn report_raw_extracts_inline_video_to_media_route_with_206_range_and_playsinline() {
+    let dir = TempDir::new().unwrap();
+    let media_dir = TempDir::new().unwrap();
+    let rep_dir = dir.path().join("inline-demo");
+    fs::create_dir_all(&rep_dir).unwrap();
+
+    let mp4_bytes: Vec<u8> = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41\x00\x00\x00\x08mdat".to_vec();
+    let mp4_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &mp4_bytes);
+    let raw_html = format!(
+        r#"<!doctype html><title>Inline Demo</title><video id="v1" controls src="data:video/mp4;base64,{mp4_b64}"></video>"#
+    );
+    fs::write(rep_dir.join("report.html"), &raw_html).unwrap();
+
+    let cfg = Config {
+        vault: dir.path().to_path_buf(),
+        report_roots: vec![dir.path().to_path_buf()],
+        ..Config::default()
+    };
+    let mut state = AppState::new(cfg);
+    state.report_media = std::sync::Arc::new(folio::report_media::ReportMediaCache::new(
+        media_dir.path().to_path_buf(),
+        folio::report_media::DEFAULT_MEDIA_CACHE_MAX_BYTES,
+        folio::report_media::DEFAULT_INLINE_IMAGE_THRESHOLD_BYTES,
+    ));
+    let id = state
+        .reports
+        .read()
+        .await
+        .iter()
+        .find(|r| r.rel_path == "inline-demo/report.html")
+        .expect("report discovered")
+        .id
+        .clone();
+    let app = build_router(state);
+
+    // 1. Normal view extracts inline video to /api/reports/_media/<hash>.mp4 and injects playsinline.
+    let raw_res = app
+        .clone()
+        .oneshot(Request::get(format!("/api/reports/{id}/raw")).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(raw_res.status(), StatusCode::OK);
+    let rewritten = String::from_utf8(
+        axum::body::to_bytes(raw_res.into_body(), 1024 * 1024).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(!rewritten.contains("data:video/mp4"));
+    assert!(rewritten.contains(r#"<video playsinline id="v1" controls src="/api/reports/_media/"#));
+
+    let prefix = "/api/reports/_media/";
+    let start = rewritten.find(prefix).expect("media url present");
+    let end = rewritten[start..].find('"').unwrap() + start;
+    let media_url = &rewritten[start..end];
+
+    // 2. iOS AVPlayer probe (Range: bytes=0-1 with gzip offered) returns uncompressed 206 with no CSP.
+    let probe = app
+        .clone()
+        .oneshot(
+            Request::get(media_url)
+                .header("range", "bytes=0-1")
+                .header("accept-encoding", "gzip, br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(probe.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(
+        probe.headers().get("content-range").unwrap(),
+        &format!("bytes 0-1/{}", mp4_bytes.len())
+    );
+    assert_eq!(probe.headers().get("content-length").unwrap(), "2");
+    assert!(probe.headers().get("content-encoding").is_none());
+    assert!(probe.headers().get("content-security-policy").is_none());
+    let slice = axum::body::to_bytes(probe.into_body(), 64).await.unwrap();
+    assert_eq!(slice.as_ref(), &mp4_bytes[0..2]);
+
+    // 3. HEAD returns 200 with Accept-Ranges and Content-Length.
+    let head = app
+        .clone()
+        .oneshot(Request::head(media_url).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(head.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(
+        head.headers().get("content-length").unwrap(),
+        &mp4_bytes.len().to_string()
+    );
+
+    // 4. Invalid filename / traversal on _media returns 404.
+    let bad = app
+        .clone()
+        .oneshot(Request::get("/api/reports/_media/not-a-hash.mp4").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::NOT_FOUND);
+
+    // 5. ?original=1 returns unmodified HTML for the Download HTML action.
+    let orig = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{id}/raw?original=1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(orig.status(), StatusCode::OK);
+    let orig_body = String::from_utf8(
+        axum::body::to_bytes(orig.into_body(), 1024 * 1024).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(orig_body.contains("data:video/mp4;base64,"));
+}

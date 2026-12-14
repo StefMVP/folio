@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::index::VaultIndex;
 use crate::lint::run_lints;
 use crate::mods::{run_mod_action, PublicModAction, PublicModView};
+use crate::report_media::ReportMediaCache;
 use crate::reports::{
     discover_reports, enrich_report_state, load_report_state, now_unix_secs, save_report_state,
     set_pin, set_saved, sync_pins, ReportEntry, ReportKeepState, ReportState,
@@ -41,6 +42,7 @@ pub struct AppState {
     pub index: Arc<RwLock<VaultIndex>>,
     pub reports: Arc<RwLock<Vec<ReportEntry>>>,
     pub report_state: Arc<RwLock<ReportState>>,
+    pub report_media: Arc<ReportMediaCache>,
     pub events: broadcast::Sender<String>,
 }
 
@@ -63,6 +65,7 @@ impl AppState {
             index: Arc::new(RwLock::new(index)),
             reports: Arc::new(RwLock::new(reports)),
             report_state: Arc::new(RwLock::new(report_state)),
+            report_media: Arc::new(ReportMediaCache::from_env()),
             events,
         }
     }
@@ -124,6 +127,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/reports/pins", get(get_report_pins))
         .route("/reports/saved", get(get_report_saved))
         .route("/reports/pins/sync", post(post_sync_report_pins))
+        .route("/reports/_media/{filename}", get(get_report_media))
         .route("/reports/{id}/pin", post(post_pin_report))
         .route("/reports/{id}/save", post(post_save_report))
         .route("/reports/{id}/raw", get(get_report_raw))
@@ -139,6 +143,7 @@ pub fn build_router(state: AppState) -> Router {
     let compress = DefaultPredicate::new()
         .and(NotForContentType::const_new("video/"))
         .and(NotForContentType::const_new("audio/"))
+        .and(NotForContentType::const_new("image/"))
         .and(NotForContentType::const_new("font/"));
     Router::new()
         .nest("/api", api)
@@ -1173,9 +1178,33 @@ async fn post_sync_report_pins(
     .into_response()
 }
 
+#[derive(Deserialize)]
+struct RawReportQuery {
+    original: Option<u8>,
+}
+
+async fn get_report_media(
+    State(state): State<AppState>,
+    AxumPath(filename): AxumPath<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let Some(path) = state.report_media.resolve_cached_media(&filename) else {
+        return (StatusCode::NOT_FOUND, "media not found").into_response();
+    };
+    serve_file_range(
+        &path,
+        &method,
+        &headers,
+        Some("private, max-age=86400, immutable"),
+    )
+    .await
+}
+
 async fn get_report_raw(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<RawReportQuery>,
 ) -> Response {
     let mut path = {
         let reps = state.reports.read().await;
@@ -1188,10 +1217,16 @@ async fn get_report_raw(
     let Some(abs) = path else {
         return (StatusCode::NOT_FOUND, "report not found").into_response();
     };
-    match fs::read(&abs) {
+    let bytes_res = if q.original == Some(1) {
+        tokio::fs::read(&abs).await
+    } else {
+        state.report_media.read_and_prepare(&abs).await
+    };
+    match bytes_res {
         Ok(bytes) => (
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
                 (
                     header::CONTENT_SECURITY_POLICY,
                     "sandbox allow-scripts allow-downloads allow-popups",
@@ -1523,7 +1558,7 @@ async fn try_serve_direct_report(
     if !is_html {
         return Some(serve_file_range(&abs, method, headers, Some("no-cache")).await);
     }
-    match fs::read(&abs) {
+    match state.report_media.read_and_prepare(&abs).await {
         Ok(bytes) => Some(
             (
                 [
