@@ -27,7 +27,9 @@ use tower_http::compression::CompressionLayer;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{broadcast, RwLock};
+use tokio_util::io::ReaderStream;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
@@ -125,6 +127,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/reports/{id}/pin", post(post_pin_report))
         .route("/reports/{id}/save", post(post_save_report))
         .route("/reports/{id}/raw", get(get_report_raw))
+        .route("/reports/{id}/{*asset}", get(get_report_asset))
         .route("/attachments", post(upload_attachment))
         .route("/attachments/{*path}", get(get_attachment))
         .route("/ws", get(ws_handler))
@@ -148,7 +151,11 @@ pub fn build_router(state: AppState) -> Router {
 /// and an unchanged response costs one round trip and no body (304).
 async fn etag_middleware(req: axum::http::Request<axum::body::Body>, next: Next) -> Response {
     let path = req.uri().path();
-    if req.method() != Method::GET || path.starts_with("/api/ws") || path.starts_with("/api/attachments") {
+    if req.method() != Method::GET
+        || path.starts_with("/api/ws")
+        || path.starts_with("/api/attachments")
+        || path.starts_with("/api/reports/")
+    {
         return next.run(req).await;
     }
     let if_none_match = req.headers().get(header::IF_NONE_MATCH).cloned();
@@ -1197,6 +1204,153 @@ async fn get_report_raw(
     }
 }
 
+fn parse_byte_range(range_header: &str, total: u64) -> Option<(u64, u64)> {
+    let spec = range_header.trim().strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (start_str, end_str) = spec.split_once('-')?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 || total == 0 {
+            return None;
+        }
+        let len = suffix.min(total);
+        Some((total - len, total - 1))
+    } else if end_str.is_empty() {
+        let start: u64 = start_str.parse().ok()?;
+        if start >= total {
+            return None;
+        }
+        Some((start, total - 1))
+    } else {
+        let start: u64 = start_str.parse().ok()?;
+        let end: u64 = end_str.parse().ok()?;
+        if start >= total || start > end {
+            return None;
+        }
+        Some((start, end.min(total - 1)))
+    }
+}
+
+async fn serve_file_range(
+    abs: &std::path::Path,
+    method: &Method,
+    headers: &HeaderMap,
+    cache_control: Option<&str>,
+) -> Response {
+    let Ok(meta) = tokio::fs::metadata(abs).await else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    if !meta.is_file() {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    let total = meta.len();
+    let mime = mime_guess::from_path(abs)
+        .first_or_octet_stream()
+        .as_ref()
+        .to_string();
+
+    if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        let Some((start, end)) = parse_byte_range(range_hdr, total) else {
+            let mut builder = Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes */{total}"));
+            if let Some(cc) = cache_control {
+                builder = builder.header(header::CACHE_CONTROL, cc);
+            }
+            return builder
+                .body(axum::body::Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        };
+        let len = end - start + 1;
+        let mut builder = Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+            .header(header::CONTENT_LENGTH, len.to_string());
+        if let Some(cc) = cache_control {
+            builder = builder.header(header::CACHE_CONTROL, cc);
+        }
+        if *method == Method::HEAD {
+            return builder
+                .body(axum::body::Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+        let Ok(mut file) = tokio::fs::File::open(abs).await else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "failed to open file").into_response();
+        };
+        if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+        let stream = ReaderStream::new(file.take(len));
+        return builder
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total.to_string());
+    if let Some(cc) = cache_control {
+        builder = builder.header(header::CACHE_CONTROL, cc);
+    }
+    if *method == Method::HEAD {
+        return builder
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    let Ok(file) = tokio::fs::File::open(abs).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "failed to open file").into_response();
+    };
+    let stream = ReaderStream::new(file);
+    builder
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn get_report_asset(
+    State(state): State<AppState>,
+    AxumPath((id, asset)): AxumPath<(String, String)>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let rel = percent_decode_path(asset.trim_start_matches('/'));
+    if rel.is_empty() || has_unsafe_path_component(&rel) {
+        return (StatusCode::BAD_REQUEST, "invalid asset path").into_response();
+    }
+    let mut path = {
+        let reps = state.reports.read().await;
+        reps.iter().find(|r| r.id == id).map(|r| r.abs_path.clone())
+    };
+    if path.is_none() {
+        let reps = state.refresh_reports().await;
+        path = reps.into_iter().find(|r| r.id == id).map(|r| r.abs_path);
+    }
+    let Some(abs) = path else {
+        return (StatusCode::NOT_FOUND, "report not found").into_response();
+    };
+    let Some(rep_dir) = abs.parent() else {
+        return (StatusCode::NOT_FOUND, "asset not found").into_response();
+    };
+    let Ok(canon_dir) = fs::canonicalize(rep_dir) else {
+        return (StatusCode::NOT_FOUND, "asset not found").into_response();
+    };
+    let Ok(canon_target) = fs::canonicalize(rep_dir.join(&rel)) else {
+        return (StatusCode::NOT_FOUND, "asset not found").into_response();
+    };
+    if !canon_target.starts_with(&canon_dir) || !canon_target.is_file() {
+        return (StatusCode::NOT_FOUND, "asset not found").into_response();
+    }
+    serve_file_range(&canon_target, &method, &headers, Some("no-cache")).await
+}
+
 async fn get_attachment(
     State(state): State<AppState>,
     AxumPath(path): AxumPath<String>,
@@ -1342,7 +1496,12 @@ fn find_report_or_asset(reports: &[ReportEntry], rel: &str) -> Option<(std::path
     None
 }
 
-async fn try_serve_direct_report(state: &AppState, raw_path: &str) -> Option<Response> {
+async fn try_serve_direct_report(
+    state: &AppState,
+    raw_path: &str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Option<Response> {
     if is_spa_route(raw_path) {
         return None;
     }
@@ -1361,8 +1520,11 @@ async fn try_serve_direct_report(state: &AppState, raw_path: &str) -> Option<Res
         found = find_report_or_asset(&reps, &rel);
     }
     let (abs, is_html) = found?;
+    if !is_html {
+        return Some(serve_file_range(&abs, method, headers, Some("no-cache")).await);
+    }
     match fs::read(&abs) {
-        Ok(bytes) if is_html => Some(
+        Ok(bytes) => Some(
             (
                 [
                     (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -1376,24 +1538,16 @@ async fn try_serve_direct_report(state: &AppState, raw_path: &str) -> Option<Res
             )
                 .into_response(),
         ),
-        Ok(bytes) => {
-            let mime = mime_guess::from_path(&abs).first_or_octet_stream();
-            Some(
-                (
-                    [
-                        (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                        (header::CACHE_CONTROL, "no-cache".to_string()),
-                    ],
-                    bytes,
-                )
-                    .into_response(),
-            )
-        }
         Err(e) => Some((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()),
     }
 }
 
-async fn static_handler(State(state): State<AppState>, uri: axum::http::Uri) -> Response {
+async fn static_handler(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
     let path = uri.path().trim_start_matches('/');
     let lookup = if path.is_empty() { "index.html" } else { path };
     if let Some(asset) = WebAssets::get(lookup) {
@@ -1417,7 +1571,7 @@ async fn static_handler(State(state): State<AppState>, uri: axum::http::Uri) -> 
     if path.starts_with("assets/") || path.starts_with("api/") {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
-    if let Some(res) = try_serve_direct_report(&state, path).await {
+    if let Some(res) = try_serve_direct_report(&state, path, &method, &headers).await {
         return res;
     }
     match WebAssets::get("index.html") {

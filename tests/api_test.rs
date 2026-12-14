@@ -818,3 +818,242 @@ async fn board_add_and_empty_capture_do_not_duplicate_title_in_body() {
     let cap_after_fm = cap_note["content"].as_str().unwrap().split_once("\n---\n").map(|(_, b)| b.trim()).unwrap_or("");
     assert_eq!(cap_after_fm, "# With details\n\nLine one.");
 }
+
+#[tokio::test]
+async fn report_sidecar_assets_support_http_range_head_and_block_traversal() {
+    let (dir, _state) = setup_vault();
+    let v = dir.path();
+    let rep_dir = v.join("reports-demo");
+    fs::create_dir_all(rep_dir.join("media")).unwrap();
+    fs::write(
+        rep_dir.join("report.html"),
+        "<!doctype html><title>Video Report</title><video src=\"clip.mp4\"></video>",
+    )
+    .unwrap();
+    let clip_bytes: Vec<u8> = (0u8..100u8).collect();
+    fs::write(rep_dir.join("clip.mp4"), &clip_bytes).unwrap();
+    let sub_bytes: Vec<u8> = (0u8..64u8).collect();
+    fs::write(rep_dir.join("media/sub.mp4"), &sub_bytes).unwrap();
+    fs::write(v.join("secret.txt"), "top-secret-outside-report").unwrap();
+
+    let cfg = Config {
+        vault: v.to_path_buf(),
+        pinned_reports_path: Some(v.join(".folio-test-pins.json")),
+        ..Config::default()
+    };
+    let app = build_router(AppState::new(cfg));
+
+    // Find the report ID for reports-demo/report.html
+    let reports_resp = app
+        .clone()
+        .oneshot(Request::get("/api/reports").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(reports_resp.status(), StatusCode::OK);
+    let reports_json = json_body(reports_resp).await;
+    let rep_id = reports_json["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["rel_path"] == "reports-demo/report.html")
+        .expect("reports-demo/report.html should be discovered")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Existing /api/reports/{id}/raw still works
+    let raw_resp = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/raw"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_resp.status(), StatusCode::OK);
+    assert!(raw_resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+
+    // Full GET /api/reports/{id}/clip.mp4
+    let full_resp = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/clip.mp4"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(full_resp.status(), StatusCode::OK);
+    assert_eq!(full_resp.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(full_resp.headers().get("content-length").unwrap(), "100");
+    assert_eq!(full_resp.headers().get("content-type").unwrap(), "video/mp4");
+    let full_body = axum::body::to_bytes(full_resp.into_body(), 1024).await.unwrap();
+    assert_eq!(full_body.as_ref(), clip_bytes.as_slice());
+
+    // HEAD /api/reports/{id}/clip.mp4
+    let head_resp = app
+        .clone()
+        .oneshot(
+            Request::head(format!("/api/reports/{rep_id}/clip.mp4"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(head_resp.status(), StatusCode::OK);
+    assert_eq!(head_resp.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(head_resp.headers().get("content-length").unwrap(), "100");
+    let head_body = axum::body::to_bytes(head_resp.into_body(), 1024).await.unwrap();
+    assert!(head_body.is_empty());
+
+    // Range: bytes=0-9
+    let r1 = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/clip.mp4"))
+                .header("range", "bytes=0-9")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r1.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(r1.headers().get("content-range").unwrap(), "bytes 0-9/100");
+    assert_eq!(r1.headers().get("content-length").unwrap(), "10");
+    let r1_body = axum::body::to_bytes(r1.into_body(), 1024).await.unwrap();
+    assert_eq!(r1_body.as_ref(), &clip_bytes[0..10]);
+
+    // Range: bytes=90-
+    let r2 = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/clip.mp4"))
+                .header("range", "bytes=90-")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r2.headers().get("content-range").unwrap(), "bytes 90-99/100");
+    assert_eq!(r2.headers().get("content-length").unwrap(), "10");
+    let r2_body = axum::body::to_bytes(r2.into_body(), 1024).await.unwrap();
+    assert_eq!(r2_body.as_ref(), &clip_bytes[90..100]);
+
+    // Range: bytes=-10
+    let r3 = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/clip.mp4"))
+                .header("range", "bytes=-10")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(r3.headers().get("content-range").unwrap(), "bytes 90-99/100");
+    assert_eq!(r3.headers().get("content-length").unwrap(), "10");
+    let r3_body = axum::body::to_bytes(r3.into_body(), 1024).await.unwrap();
+    assert_eq!(r3_body.as_ref(), &clip_bytes[90..100]);
+
+    // Unsatisfiable range -> 416
+    let r416 = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/clip.mp4"))
+                .header("range", "bytes=200-300")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(r416.headers().get("content-range").unwrap(), "bytes */100");
+
+    // Nested sidecar asset
+    let rsub = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/reports/{rep_id}/media/sub.mp4"))
+                .header("range", "bytes=4-7")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rsub.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(rsub.headers().get("content-range").unwrap(), "bytes 4-7/64");
+    let rsub_body = axum::body::to_bytes(rsub.into_body(), 1024).await.unwrap();
+    assert_eq!(rsub_body.as_ref(), &sub_bytes[4..8]);
+
+    // Path traversal attempts rejected
+    for bad in [
+        format!("/api/reports/{rep_id}/../secret.txt"),
+        format!("/api/reports/{rep_id}/%2e%2e/secret.txt"),
+        format!("/api/reports/{rep_id}/media/../../secret.txt"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::get(&bad).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            resp.status() == StatusCode::BAD_REQUEST || resp.status() == StatusCode::NOT_FOUND,
+            "expected 400 or 404 for traversal {bad}, got {}",
+            resp.status()
+        );
+    }
+
+    // Direct report sidecar asset: HEAD, 206, 416
+    let d_head = app
+        .clone()
+        .oneshot(
+            Request::head("/reports-demo/clip.mp4")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d_head.status(), StatusCode::OK);
+    assert_eq!(d_head.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(d_head.headers().get("content-length").unwrap(), "100");
+
+    let d_range = app
+        .clone()
+        .oneshot(
+            Request::get("/reports-demo/clip.mp4")
+                .header("range", "bytes=10-19")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(d_range.headers().get("accept-ranges").unwrap(), "bytes");
+    assert_eq!(d_range.headers().get("content-range").unwrap(), "bytes 10-19/100");
+    assert_eq!(d_range.headers().get("content-length").unwrap(), "10");
+    let d_body = axum::body::to_bytes(d_range.into_body(), 1024).await.unwrap();
+    assert_eq!(d_body.as_ref(), &clip_bytes[10..20]);
+
+    let d_416 = app
+        .clone()
+        .oneshot(
+            Request::get("/reports-demo/clip.mp4")
+                .header("range", "bytes=500-600")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(d_416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(d_416.headers().get("content-range").unwrap(), "bytes */100");
+}

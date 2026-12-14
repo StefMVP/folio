@@ -1236,7 +1236,7 @@ function vReports(): [string, string] {
         <button class="iconbtn ract desk-only r-exp" data-act="rwide" aria-label="Expand" title="Full width (F)">${I.wide}</button>
       </div>
       <a class="btn r-open" href="${rawUrl(r)}" target="_blank" rel="noopener">${I.out}Open</a></div>
-      <div class="paper-wrap"><iframe class="rframe" title="${esc(r.title)}" src="${rawUrl(r)}" sandbox="allow-scripts allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe></div></div>`
+      <div class="paper-wrap"><iframe class="rframe" title="${esc(r.title)}" src="${rawUrl(r)}" sandbox="allow-scripts allow-popups allow-downloads" allow="fullscreen" allowfullscreen referrerpolicy="no-referrer"></iframe></div></div>`
     : `<div class="rprev"><div class="rempty">No reports found</div></div>`;
   const segM = `<div class="seg" id="mrseg"><button data-mr="list" class="${S.mReport === "list" ? "on" : ""}">List</button><button data-mr="preview" class="${S.mReport === "preview" ? "on" : ""}">Preview</button></div>`;
   const top = isM()
