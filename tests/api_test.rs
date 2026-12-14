@@ -1175,3 +1175,242 @@ async fn report_raw_extracts_inline_video_to_media_route_with_206_range_and_play
     .unwrap();
     assert!(orig_body.contains("data:video/mp4;base64,"));
 }
+
+#[tokio::test]
+async fn report_videos_endpoint_lists_inline_and_sidecar_videos() {
+    let dir = TempDir::new().unwrap();
+    let media_dir = TempDir::new().unwrap();
+    let rep_dir = dir.path().join("video-list-demo");
+    fs::create_dir_all(rep_dir.join("media")).unwrap();
+
+    let mp4_bytes: Vec<u8> = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41\x00\x00\x00\x08mdat".to_vec();
+    let mp4_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &mp4_bytes);
+    let sidecar_bytes = vec![0x42u8; 256];
+    fs::write(rep_dir.join("media/clip.mp4"), &sidecar_bytes).unwrap();
+
+    let html = format!(
+        r#"<!doctype html><title>Video List</title>
+        <figure>
+          <video controls src="data:video/mp4;base64,{mp4_b64}"></video>
+          <figcaption>Inline Walkthrough</figcaption>
+        </figure>
+        <video data-title="Sidecar Demo"><source src="media/clip.mp4" type="video/mp4"></video>"#
+    );
+    fs::write(rep_dir.join("report.html"), &html).unwrap();
+
+    let cfg = Config {
+        vault: dir.path().to_path_buf(),
+        report_roots: vec![dir.path().to_path_buf()],
+        pinned_reports_path: Some(dir.path().join(".folio-test-pins.json")),
+        ..Config::default()
+    };
+    let mut state = AppState::new(cfg);
+    state.report_media = std::sync::Arc::new(folio::report_media::ReportMediaCache::new(
+        media_dir.path().to_path_buf(),
+        folio::report_media::DEFAULT_MEDIA_CACHE_MAX_BYTES,
+        folio::report_media::DEFAULT_INLINE_IMAGE_THRESHOLD_BYTES,
+    ));
+    let id = state
+        .reports
+        .read()
+        .await
+        .iter()
+        .find(|r| r.rel_path == "video-list-demo/report.html")
+        .expect("report discovered")
+        .id
+        .clone();
+    let app = build_router(state);
+
+    let resp = get(&app, &format!("/api/reports/{id}/videos"), &[]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let videos = body["videos"].as_array().unwrap();
+    assert_eq!(videos.len(), 2);
+
+    assert!(videos[0]["url"].as_str().unwrap().starts_with("/api/reports/_media/"));
+    assert_eq!(
+        videos[0]["share_url"].as_str().unwrap(),
+        format!("{}?share=1", videos[0]["url"].as_str().unwrap())
+    );
+    assert_eq!(videos[0]["label"], "Inline Walkthrough");
+    assert_eq!(videos[0]["filename"], "Inline-Walkthrough.mp4");
+    assert_eq!(videos[0]["size_bytes"], mp4_bytes.len() as u64);
+
+    assert_eq!(videos[1]["url"], format!("/api/reports/{id}/media/clip.mp4"));
+    assert_eq!(
+        videos[1]["share_url"],
+        format!("/api/reports/{id}/media/clip.mp4?share=1")
+    );
+    assert_eq!(videos[1]["label"], "Sidecar Demo");
+    assert_eq!(videos[1]["filename"], "clip.mp4");
+    assert_eq!(videos[1]["size_bytes"], sidecar_bytes.len() as u64);
+}
+
+#[tokio::test]
+async fn share_video_passthrough_and_transcode_cache_with_range() {
+    let dir = TempDir::new().unwrap();
+    let media_dir = TempDir::new().unwrap();
+    let rep_dir = dir.path().join("share-demo");
+    fs::create_dir_all(&rep_dir).unwrap();
+
+    // Generate a tiny real H.264 yuv420p + AAC + faststart MP4 using ffmpeg.
+    let small_mp4 = rep_dir.join("small.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=64x64:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=stereo",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&small_mp4)
+        .status()
+        .expect("ffmpeg must be available in test environment");
+    assert!(status.success(), "ffmpeg failed generating test MP4");
+    let orig_bytes = fs::read(&small_mp4).unwrap();
+    assert!(orig_bytes.len() > 200);
+
+    let mp4_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &orig_bytes);
+    let html = format!(
+        r#"<!doctype html><title>Share Demo</title>
+        <video controls src="small.mp4"></video>
+        <video controls title="Inline Clip" src="data:video/mp4;base64,{mp4_b64}"></video>"#
+    );
+    fs::write(rep_dir.join("report.html"), &html).unwrap();
+
+    let cfg = Config {
+        vault: dir.path().to_path_buf(),
+        report_roots: vec![dir.path().to_path_buf()],
+        pinned_reports_path: Some(dir.path().join(".folio-test-pins.json")),
+        ..Config::default()
+    };
+
+    // 1. Passthrough: small valid iOS MP4 <= 25 MiB serves original directly with zero transcode.
+    let mut state_pass = AppState::new(cfg.clone());
+    state_pass.report_media = std::sync::Arc::new(folio::report_media::ReportMediaCache::new(
+        media_dir.path().to_path_buf(),
+        folio::report_media::DEFAULT_MEDIA_CACHE_MAX_BYTES,
+        folio::report_media::DEFAULT_INLINE_IMAGE_THRESHOLD_BYTES,
+    ));
+    let id = state_pass
+        .reports
+        .read()
+        .await
+        .iter()
+        .find(|r| r.rel_path == "share-demo/report.html")
+        .expect("report discovered")
+        .id
+        .clone();
+    let app_pass = build_router(state_pass);
+
+    let pass_resp = get(&app_pass, &format!("/api/reports/{id}/small.mp4?share=1"), &[]).await;
+    assert_eq!(pass_resp.status(), StatusCode::OK);
+    assert_eq!(header(&pass_resp, "content-type"), "video/mp4");
+    assert_eq!(
+        header(&pass_resp, "content-disposition"),
+        "inline; filename=\"small.mp4\""
+    );
+    let pass_body = axum::body::to_bytes(pass_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(pass_body.as_ref(), orig_bytes.as_slice());
+    assert!(
+        !media_dir.path().join("share").exists(),
+        "passthrough must not transcode or populate share cache"
+    );
+
+    // 2. Transcode + disk cache hit + HTTP 206 Range when exceeding share max bytes.
+    let transcode_media_dir = TempDir::new().unwrap();
+    let mut state_tx = AppState::new(cfg);
+    state_tx.report_media = std::sync::Arc::new(
+        folio::report_media::ReportMediaCache::new(
+            transcode_media_dir.path().to_path_buf(),
+            folio::report_media::DEFAULT_MEDIA_CACHE_MAX_BYTES,
+            folio::report_media::DEFAULT_INLINE_IMAGE_THRESHOLD_BYTES,
+        )
+        .with_share_max_bytes(100),
+    );
+    let app_tx = build_router(state_tx);
+
+    let tx_resp = get(&app_tx, &format!("/api/reports/{id}/small.mp4?share=1"), &[]).await;
+    assert_eq!(tx_resp.status(), StatusCode::OK);
+    assert_eq!(header(&tx_resp, "content-type"), "video/mp4");
+    assert_eq!(
+        header(&tx_resp, "content-disposition"),
+        "inline; filename=\"small.mp4\""
+    );
+    let tx_body = axum::body::to_bytes(tx_resp.into_body(), 10 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(!tx_body.is_empty());
+
+    let share_files: Vec<_> = fs::read_dir(transcode_media_dir.path().join("share"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(share_files.len(), 1, "transcoded MP4 must be cached in share/");
+    assert!(
+        folio::report_media::mp4_is_faststart(&share_files[0]),
+        "transcoded MP4 must have +faststart (moov before mdat)"
+    );
+    let cached_bytes = fs::read(&share_files[0]).unwrap();
+    assert_eq!(tx_body.as_ref(), cached_bytes.as_slice());
+
+    // Second request hits disk cache and supports HTTP 206 Range.
+    let range_resp = get(
+        &app_tx,
+        &format!("/api/reports/{id}/small.mp4?share=1"),
+        &[("range", "bytes=0-15")],
+    )
+    .await;
+    assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header(&range_resp, "accept-ranges"), "bytes");
+    assert_eq!(
+        header(&range_resp, "content-range"),
+        format!("bytes 0-15/{}", cached_bytes.len())
+    );
+    assert_eq!(header(&range_resp, "content-length"), "16");
+    assert_eq!(
+        header(&range_resp, "content-disposition"),
+        "inline; filename=\"small.mp4\""
+    );
+    let range_body = axum::body::to_bytes(range_resp.into_body(), 64).await.unwrap();
+    assert_eq!(range_body.as_ref(), &cached_bytes[0..16]);
+
+    // 3. Inline extracted /api/reports/_media/{filename}?share=1 also works with HTTP 206 Range.
+    let vids = json_body(get(&app_tx, &format!("/api/reports/{id}/videos"), &[]).await).await;
+    let inline_share_url = vids["videos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["label"] == "Inline Clip")
+        .expect("inline clip listed")["share_url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(inline_share_url.starts_with("/api/reports/_media/"));
+    assert!(inline_share_url.ends_with("?share=1"));
+
+    let media_range = get(&app_tx, &inline_share_url, &[("range", "bytes=0-7")]).await;
+    assert_eq!(media_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(header(&media_range, "accept-ranges"), "bytes");
+    assert_eq!(header(&media_range, "content-length"), "8");
+    assert!(header(&media_range, "content-disposition").starts_with("inline; filename=\""));
+}

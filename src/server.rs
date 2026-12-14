@@ -4,7 +4,9 @@ use crate::config::Config;
 use crate::index::VaultIndex;
 use crate::lint::run_lints;
 use crate::mods::{run_mod_action, PublicModAction, PublicModView};
-use crate::report_media::ReportMediaCache;
+use crate::report_media::{
+    clean_share_filename, extract_report_videos, is_video_path, ReportMediaCache,
+};
 use crate::reports::{
     discover_reports, enrich_report_state, load_report_state, now_unix_secs, save_report_state,
     set_pin, set_saved, sync_pins, ReportEntry, ReportKeepState, ReportState,
@@ -131,6 +133,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/reports/{id}/pin", post(post_pin_report))
         .route("/reports/{id}/save", post(post_save_report))
         .route("/reports/{id}/raw", get(get_report_raw))
+        .route("/reports/{id}/videos", get(get_report_videos))
         .route("/reports/{id}/{*asset}", get(get_report_asset))
         .route("/attachments", post(upload_attachment))
         .route("/attachments/{*path}", get(get_attachment))
@@ -1183,22 +1186,69 @@ struct RawReportQuery {
     original: Option<u8>,
 }
 
+#[derive(Deserialize)]
+struct MediaQuery {
+    share: Option<u8>,
+}
+
 async fn get_report_media(
     State(state): State<AppState>,
     AxumPath(filename): AxumPath<String>,
+    Query(q): Query<MediaQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
     let Some(path) = state.report_media.resolve_cached_media(&filename) else {
         return (StatusCode::NOT_FOUND, "media not found").into_response();
     };
+    if q.share == Some(1) && is_video_path(&path) {
+        let share_path = match state.report_media.prepare_share_video(&path).await {
+            Ok(p) => p,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+        let clean = clean_share_filename(&filename);
+        let disp = format!("inline; filename=\"{clean}\"");
+        return serve_file_range(
+            &share_path,
+            &method,
+            &headers,
+            Some("private, max-age=86400, immutable"),
+            Some(&disp),
+        )
+        .await;
+    }
     serve_file_range(
         &path,
         &method,
         &headers,
         Some("private, max-age=86400, immutable"),
+        None,
     )
     .await
+}
+
+async fn get_report_videos(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let mut path = {
+        let reps = state.reports.read().await;
+        reps.iter().find(|r| r.id == id).map(|r| r.abs_path.clone())
+    };
+    if path.is_none() {
+        let reps = state.refresh_reports().await;
+        path = reps.into_iter().find(|r| r.id == id).map(|r| r.abs_path);
+    }
+    let Some(abs) = path else {
+        return (StatusCode::NOT_FOUND, "report not found").into_response();
+    };
+    let bytes = match state.report_media.read_and_prepare(&abs).await {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let html = String::from_utf8_lossy(&bytes);
+    let videos = extract_report_videos(&html, &id, abs.parent(), &state.report_media);
+    Json(serde_json::json!({ "videos": videos })).into_response()
 }
 
 async fn get_report_raw(
@@ -1275,6 +1325,7 @@ async fn serve_file_range(
     method: &Method,
     headers: &HeaderMap,
     cache_control: Option<&str>,
+    content_disposition: Option<&str>,
 ) -> Response {
     let Ok(meta) = tokio::fs::metadata(abs).await else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
@@ -1311,6 +1362,9 @@ async fn serve_file_range(
         if let Some(cc) = cache_control {
             builder = builder.header(header::CACHE_CONTROL, cc);
         }
+        if let Some(cd) = content_disposition {
+            builder = builder.header(header::CONTENT_DISPOSITION, cd);
+        }
         if *method == Method::HEAD {
             return builder
                 .body(axum::body::Body::empty())
@@ -1336,6 +1390,9 @@ async fn serve_file_range(
     if let Some(cc) = cache_control {
         builder = builder.header(header::CACHE_CONTROL, cc);
     }
+    if let Some(cd) = content_disposition {
+        builder = builder.header(header::CONTENT_DISPOSITION, cd);
+    }
     if *method == Method::HEAD {
         return builder
             .body(axum::body::Body::empty())
@@ -1353,6 +1410,7 @@ async fn serve_file_range(
 async fn get_report_asset(
     State(state): State<AppState>,
     AxumPath((id, asset)): AxumPath<(String, String)>,
+    Query(q): Query<MediaQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
@@ -1383,7 +1441,27 @@ async fn get_report_asset(
     if !canon_target.starts_with(&canon_dir) || !canon_target.is_file() {
         return (StatusCode::NOT_FOUND, "asset not found").into_response();
     }
-    serve_file_range(&canon_target, &method, &headers, Some("no-cache")).await
+    if q.share == Some(1) && is_video_path(&canon_target) {
+        let share_path = match state.report_media.prepare_share_video(&canon_target).await {
+            Ok(p) => p,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
+        let orig_name = canon_target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("video.mp4");
+        let clean = clean_share_filename(orig_name);
+        let disp = format!("inline; filename=\"{clean}\"");
+        return serve_file_range(
+            &share_path,
+            &method,
+            &headers,
+            Some("no-cache"),
+            Some(&disp),
+        )
+        .await;
+    }
+    serve_file_range(&canon_target, &method, &headers, Some("no-cache"), None).await
 }
 
 async fn get_attachment(
@@ -1556,7 +1634,7 @@ async fn try_serve_direct_report(
     }
     let (abs, is_html) = found?;
     if !is_html {
-        return Some(serve_file_range(&abs, method, headers, Some("no-cache")).await);
+        return Some(serve_file_range(&abs, method, headers, Some("no-cache"), None).await);
     }
     match state.report_media.read_and_prepare(&abs).await {
         Ok(bytes) => Some(

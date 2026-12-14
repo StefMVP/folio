@@ -15,6 +15,7 @@ type Mod = { id: string; label: string; placement: string[] };
 type ModView = { id: string; label: string; kind: string; url?: string };
 type ReportKeepState = "unmarked" | "saved" | "pinned" | "pinned_and_saved";
 type Report = { id: string; title: string; rel_path: string; root_label: string; mtime: number; size: number; pinned?: boolean; saved?: boolean; keep_state?: ReportKeepState };
+type ReportVideo = { url: string; share_url: string; filename: string; label: string; size_bytes: number | null };
 type PinnedReport = { id: string; abs_path: string; rel_path: string; pinned_at: number };
 type SavedReport = { id: string; abs_path: string; rel_path: string; saved_at: number };
 const REPORT_PILLS = ["All", "Pinned", "Saved", "24h"] as const;
@@ -67,6 +68,14 @@ async function request<T>(path: string, opts: { method?: string; body?: unknown 
   }
   return r.json();
 }
+async function apiBlob(path: string): Promise<Blob> {
+  const r = await fetch("/api" + path, { signal: AbortSignal.timeout(180000) });
+  if (!r.ok) {
+    const text = await r.text();
+    throw new ApiError(r.status, text || `HTTP ${r.status}`);
+  }
+  return r.blob();
+}
 
 const I = {
   inbox: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 9.5 4 3.5h8l1.5 6v3h-11z"/><path d="M2.5 9.5h3l.8 1.5h3.4l.8-1.5h3"/></svg>',
@@ -83,6 +92,7 @@ const I = {
   plus: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 3v10M3 8h10"/></svg>',
   back: '<svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3 5 8l5 5"/></svg>',
   dl: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>',
+  share: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5M5 5.5 8 2.5l3 3"/><path d="M3.5 8.5v4.5a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V8.5"/></svg>',
   out: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5v3.5H3V5h3.5"/></svg>',
   pin: '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M10 1.5 14.5 6l-1.6.6-2.8 2.8.3 3.1-1.1 1.1-2.6-2.6L3 14.7l-.7-.7 3.7-3.7-2.6-2.6L4.5 6.6l3.1.3 2.8-2.8z"/></svg>',
   pinOff: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M10 1.8 14.2 6l-1.5.6-2.7 2.7.3 3-1 1-2.5-2.5L3 14.5l-.6-.6 3.7-3.7-2.5-2.5 1-1 3 .3 2.7-2.7z"/></svg>',
@@ -386,6 +396,10 @@ function afterRender() {
   if (S.view === "inbox") ensurePane();
   if (S.view === "editor") ensureEditor();
   if (S.view === "base" && S.path && !S.baseData.has(S.path)) loadBase(S.path).then(() => S.view === "base" && render(), () => {});
+  if (S.view === "reports") {
+    const r = S.reports.find((x) => x.id === S.reportSel);
+    if (r) ensureReportVideos(r);
+  }
 }
 const prevHtml = new WeakMap<Element, string>();
 function setHtml(el: Element | null, html: string) {
@@ -1184,6 +1198,206 @@ function reportItems() {
     return `<button class="ritem${x.id === S.reportSel && !isM() ? " on" : ""}" data-report="${esc(x.id)}"><div class="rt"><span class="rt-t">${esc(x.title)}</span>${flags ? `<span class="rflags">${flags}</span>` : ""}</div><div class="rm"><span>${esc(x.root_label)}</span><span>·</span><span>${ago(x.mtime)}</span></div></button>`;
   }).join("") || `<div class="sw-empty">No reports match</div>`;
 }
+const reportVideosCache = new Map<string, { mtime: number; videos: ReportVideo[] }>();
+const reportVideosInflight = new Map<string, Promise<ReportVideo[]>>();
+const preparedShareFiles = new Map<string, File>();
+const shareBusyUrls = new Set<string>();
+const shareReadyUrls = new Set<string>();
+let activeShareSheetVideos: ReportVideo[] = [];
+
+function formatVideoSize(bytes: number | null | undefined): string {
+  if (bytes == null || bytes <= 0) return "";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+}
+
+function getCachedReportVideos(r: Report): ReportVideo[] | null {
+  const hit = reportVideosCache.get(r.id);
+  return hit && hit.mtime === r.mtime ? hit.videos : null;
+}
+
+function ensureReportVideos(r: Report) {
+  if (getCachedReportVideos(r) !== null) {
+    syncReportVideoButton();
+    return;
+  }
+  const key = `${r.id}:${r.mtime}`;
+  if (reportVideosInflight.has(key)) return;
+  const req = api<{ videos: ReportVideo[] }>(`/reports/${encodeURIComponent(r.id)}/videos`)
+    .then((res) => {
+      const videos = Array.isArray(res.videos) ? res.videos : [];
+      reportVideosCache.set(r.id, { mtime: r.mtime, videos });
+      return videos;
+    })
+    .catch(() => [])
+    .finally(() => {
+      reportVideosInflight.delete(key);
+      if (S.view === "reports" && S.reportSel === r.id) syncReportVideoButton();
+    });
+  reportVideosInflight.set(key, req);
+}
+
+function shareButtonHtml(videos: ReportVideo[]): string {
+  if (!videos.length) return "";
+  if (videos.length === 1) {
+    const v = videos[0];
+    if (shareBusyUrls.has(v.share_url)) {
+      return `<button class="btn r-share" data-act="sharevideo" aria-busy="true" disabled>${I.share}Preparing…</button>`;
+    }
+    if (shareReadyUrls.has(v.share_url)) {
+      const f = preparedShareFiles.get(v.share_url);
+      const sz = formatVideoSize(f?.size ?? v.size_bytes);
+      return `<button class="btn r-share ready" data-act="sharevideo">${I.share}Tap to share${sz ? ` (${esc(sz)} ready)` : " (ready)"}</button>`;
+    }
+    return `<button class="btn r-share" data-act="sharevideo" title="Share video">${I.share}Share video</button>`;
+  }
+  return `<button class="btn r-share" data-act="sharevideo" title="Share videos (${videos.length})">${I.share}Share video</button>`;
+}
+
+function syncReportVideoButton() {
+  const r = S.reports.find((x) => x.id === S.reportSel);
+  const slot = $(".rbar .r-share-slot");
+  if (slot && r) {
+    const videos = getCachedReportVideos(r) ?? [];
+    slot.innerHTML = shareButtonHtml(videos);
+  }
+  if (S.sheet && activeShareSheetVideos.length) {
+    for (const v of activeShareSheetVideos) {
+      const btn = $<HTMLButtonElement>(`#sheet [data-svideo="${CSS.escape(v.share_url)}"]`);
+      if (!btn) continue;
+      if (shareBusyUrls.has(v.share_url)) {
+        btn.setAttribute("aria-busy", "true");
+        btn.disabled = true;
+        btn.classList.remove("ready");
+        btn.textContent = "Preparing…";
+      } else if (shareReadyUrls.has(v.share_url)) {
+        const f = preparedShareFiles.get(v.share_url);
+        const sz = formatVideoSize(f?.size ?? v.size_bytes);
+        btn.removeAttribute("aria-busy");
+        btn.disabled = false;
+        btn.classList.add("ready");
+        btn.textContent = `Tap to share${sz ? ` (${sz} ready)` : " (ready)"}`;
+      } else {
+        btn.removeAttribute("aria-busy");
+        btn.disabled = false;
+        btn.classList.remove("ready");
+        btn.textContent = "Share";
+      }
+    }
+  }
+}
+
+function canNativeShareFile(file: File): boolean {
+  try {
+    return typeof navigator.share === "function" && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+function triggerBrowserDownload(file: File, filename: string) {
+  const url = URL.createObjectURL(file);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function shareVideo(video: ReportVideo) {
+  const cachedFile = preparedShareFiles.get(video.share_url);
+  if (cachedFile && canNativeShareFile(cachedFile)) {
+    // Synchronous call inside click handler preserves iOS user gesture.
+    navigator.share({ files: [cachedFile], title: video.label }).then(
+      () => {
+        shareReadyUrls.delete(video.share_url);
+        if (S.sheet) closeAll();
+        syncReportVideoButton();
+      },
+      (err: unknown) => {
+        const name = err instanceof Error ? err.name : "";
+        if (name !== "AbortError") {
+          const msg = err instanceof Error ? err.message : String(err);
+          toast("Share failed: " + msg, { err: true });
+        }
+        syncReportVideoButton();
+      },
+    );
+    return;
+  }
+  if (shareBusyUrls.has(video.share_url)) return;
+  void prepareAndShareVideo(video);
+}
+
+async function prepareAndShareVideo(video: ReportVideo) {
+  shareBusyUrls.add(video.share_url);
+  syncReportVideoButton();
+  try {
+    const apiPath = video.share_url.startsWith("/api/") ? video.share_url.slice(4) : video.share_url;
+    const blob = await apiBlob(apiPath);
+    const file = new File([blob], video.filename, { type: "video/mp4" });
+    preparedShareFiles.set(video.share_url, file);
+    shareBusyUrls.delete(video.share_url);
+
+    if (canNativeShareFile(file)) {
+      try {
+        await navigator.share({ files: [file], title: video.label });
+        shareReadyUrls.delete(video.share_url);
+        if (S.sheet) closeAll();
+      } catch (err: unknown) {
+        const name = err instanceof Error ? err.name : "";
+        if (name === "AbortError") {
+          shareReadyUrls.delete(video.share_url);
+        } else if (name === "NotAllowedError") {
+          shareReadyUrls.add(video.share_url);
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          toast("Share failed: " + msg, { err: true });
+        }
+      }
+    } else {
+      triggerBrowserDownload(file, video.filename);
+      const sz = formatVideoSize(file.size);
+      toast(`Saved ${video.filename}${sz ? ` (${sz})` : ""}`);
+      if (S.sheet) closeAll();
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    toast("Share failed: " + msg, { err: true });
+  } finally {
+    shareBusyUrls.delete(video.share_url);
+    syncReportVideoButton();
+  }
+}
+
+function openVideoShareSheet(r: Report, videos: ReportVideo[]) {
+  closeAll(true);
+  S.sheet = true;
+  activeShareSheetVideos = videos;
+  const rows = videos.map((v) => {
+    const sz = formatVideoSize(preparedShareFiles.get(v.share_url)?.size ?? v.size_bytes);
+    const ready = shareReadyUrls.has(v.share_url);
+    const busy = shareBusyUrls.has(v.share_url);
+    const btnText = busy ? "Preparing…" : ready ? `Tap to share${sz ? ` (${sz} ready)` : " (ready)"}` : "Share";
+    return `<div class="vrow">
+      <div class="vrow-info"><div class="vrow-t">${esc(v.label)}</div>${sz ? `<div class="vrow-m">${esc(sz)}</div>` : ""}</div>
+      <div class="vrow-acts">
+        <button class="btn primary vrow-share${ready ? " ready" : ""}" data-svideo="${esc(v.share_url)}"${busy ? ' aria-busy="true" disabled' : ""}>${esc(btnText)}</button>
+        <a class="btn vrow-save" href="${esc(v.share_url)}" download="${esc(v.filename)}">Save</a>
+      </div>
+    </div>`;
+  }).join("");
+  $("#sheet")!.innerHTML = `<div class="grp-s">
+    <div class="sh-h"><div class="grab"></div><div class="a">Share video</div><div class="b">${esc(r.title)}</div></div>
+    <div class="sh-list">${rows}</div>
+  </div><button class="cancel" data-act="close">Cancel</button>`;
+  $("#scrim")!.classList.add("on");
+  $("#sheet")!.classList.add("on");
+}
+
 function syncReportControls() {
   const list = $("#ritems");
   if (list) list.innerHTML = reportItems();
@@ -1206,6 +1420,7 @@ function syncReportControls() {
     saveBtn.title = saved ? "Saved (kept during cleanup) — click to unsave" : "Save report (keep during cleanup)";
     saveBtn.innerHTML = saved ? I.bookmarkFill : I.bookmark;
   }
+  ensureReportVideos(r);
 }
 function setReportWide(on: boolean) {
   S.reportWide = on;
@@ -1235,6 +1450,7 @@ function vReports(): [string, string] {
         <a class="iconbtn ract desk-only" href="${rawUrl(r)}?original=1" download="${esc(r.rel_path.split("/").pop() ?? "report.html")}" aria-label="Download HTML" title="Download HTML">${I.dl}</a>
         <button class="iconbtn ract desk-only r-exp" data-act="rwide" aria-label="Expand" title="Full width (F)">${I.wide}</button>
       </div>
+      <span class="r-share-slot">${shareButtonHtml(getCachedReportVideos(r) ?? [])}</span>
       <a class="btn r-open" href="${rawUrl(r)}" target="_blank" rel="noopener">${I.out}Open</a></div>
       <div class="paper-wrap"><iframe class="rframe" title="${esc(r.title)}" src="${rawUrl(r)}" sandbox="allow-scripts allow-popups allow-downloads" allow="fullscreen" allowfullscreen referrerpolicy="no-referrer"></iframe></div></div>`
     : `<div class="rprev"><div class="rempty">No reports found</div></div>`;
@@ -1256,6 +1472,7 @@ function closeAll(silent = false) {
   $("#scrim")!.style.background = "";
   const had = S.dialog || S.sheet || S.drawer;
   S.dialog = null; S.sheet = false; S.drawer = false;
+  activeShareSheetVideos = [];
   if (!silent && had) { setQ("dialog", null); setQ("sheet", null); }
 }
 function openDrawer() {
@@ -1593,7 +1810,7 @@ document.addEventListener("click", (e) => {
   const opn = tg.closest(".cmore") ? null : tg.closest<HTMLElement>("[data-open]");
   if (opn) return openPath(opn.dataset.open!);
   const row = tg.closest<HTMLElement>("tr[data-row]"); if (row?.dataset.row) return openPath(row.dataset.row);
-  const a = tg.closest<HTMLElement>("[data-act],[data-fold],[data-lane],[data-itab],[data-rpill],[data-report],[data-mr],[data-sw],[data-fix],[data-sheet],[data-sfolder],[data-more],[data-cm],[data-mod],[data-head],#capseg button");
+  const a = tg.closest<HTMLElement>("[data-act],[data-fold],[data-lane],[data-itab],[data-rpill],[data-report],[data-mr],[data-sw],[data-fix],[data-sheet],[data-sfolder],[data-svideo],[data-more],[data-cm],[data-mod],[data-head],#capseg button");
   if (menuFor && !(a && (a.dataset.more || a.dataset.cm))) closeMenu();
   if (!a) {
     const link = tg.closest<HTMLAnchorElement>("a[href^='/']");
@@ -1620,6 +1837,7 @@ document.addEventListener("click", (e) => {
   if (d.fix) { fixLint(+d.fix); return; }
   if (d.sheet) { const k = d.sheet; closeAll(); noteAction(k); return; }
   if (d.sfolder) { const n = S.byPath.get(d.snote ?? ""); closeAll(); if (n) fileTo(n, d.sfolder); return; }
+  if (d.svideo) { const v = activeShareSheetVideos.find((x) => x.share_url === d.svideo); if (v) shareVideo(v); return; }
   const rep = S.reports.find((x) => x.id === S.reportSel);
   switch (d.act) {
     case "collapse":
@@ -1688,6 +1906,13 @@ document.addEventListener("click", (e) => {
       }
       break;
     case "rwide": setReportWide(!S.reportWide); break;
+    case "sharevideo":
+      if (rep) {
+        const videos = getCachedReportVideos(rep) ?? [];
+        if (videos.length === 1) shareVideo(videos[0]);
+        else if (videos.length > 1) openVideoShareSheet(rep, videos);
+      }
+      break;
     case "linknote": if (rep) copy(`[${rep.title}](${rawUrl(rep)})`, "Link copied"); break;
     case "attach":
       if (rep) api<{ lanes: Lane[]; path?: string }>("/board/add", { method: "POST", body: { lane: firstLane(), title: `[${rep.title}](${rawUrl(rep)})`, create_note: true } })
