@@ -293,14 +293,111 @@ pub fn parse_markdown(rel_path: &str, content: &str) -> ParsedNote {
     }
 }
 
+/// First non-blank line of the note body (after frontmatter) if it is an ATX H1 (`# Title`).
+pub fn leading_h1(content: &str) -> Option<String> {
+    let (_fm, body) = split_frontmatter(content);
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            let text = rest.trim().trim_end_matches('#').trim();
+            return if text.is_empty() {
+                None
+            } else {
+                Some(text.to_string())
+            };
+        }
+        return None;
+    }
+    None
+}
+
+/// Update `description:` in YAML frontmatter only when its current value matches one of `old_values`.
+pub fn sync_frontmatter_description(
+    content: &str,
+    old_values: &[&str],
+    new_title: &str,
+) -> Option<String> {
+    let normalized = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let prefix_len = content.len() - normalized.len();
+    let fm_start = if normalized.starts_with("---\n") {
+        4
+    } else if normalized.starts_with("---\r\n") {
+        5
+    } else {
+        return None;
+    };
+    let rest = &normalized[fm_start..];
+    let fm_end_rel = rest.find("\n---")?;
+    let yaml_block = &rest[..fm_end_rel];
+    let escaped_new = new_title.replace('"', "'");
+
+    let mut changed = false;
+    let mut out_lines = Vec::new();
+    for line in yaml_block.split('\n') {
+        let stripped_cr = line.strip_suffix('\r').unwrap_or(line);
+        let cr = if line.ends_with('\r') { "\r" } else { "" };
+        if let Some(val_part) = stripped_cr.strip_prefix("description:") {
+            let val = val_part.trim();
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(val);
+            if old_values
+                .iter()
+                .any(|old| !old.trim().is_empty() && unquoted.eq_ignore_ascii_case(old.trim()))
+            {
+                out_lines.push(format!("description: \"{escaped_new}\"{cr}"));
+                changed = true;
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    if !changed {
+        return None;
+    }
+    let mut result = String::with_capacity(content.len() + new_title.len());
+    result.push_str(&content[..prefix_len + fm_start]);
+    result.push_str(&out_lines.join("\n"));
+    result.push_str(&normalized[fm_start + fm_end_rel..]);
+    Some(result)
+}
+
 /// Rewrite incoming wikilinks pointing to `old_rel` so they point to `new_rel`.
 pub fn rewrite_wikilinks(content: &str, old_rel: &str, new_rel: &str) -> (String, usize) {
+    rewrite_wikilinks_with_titles(content, old_rel, new_rel, None, None)
+}
+
+/// Rewrite incoming wikilinks pointing to `old_rel` so they point to `new_rel`.
+/// When a link's alias mirrors the old filename stem (or `old_title`), update the alias
+/// to `new_title` (or the new stem) so board cards and self-titled links stay in sync
+/// while custom aliases remain intact.
+pub fn rewrite_wikilinks_with_titles(
+    content: &str,
+    old_rel: &str,
+    new_rel: &str,
+    old_title: Option<&str>,
+    new_title: Option<&str>,
+) -> (String, usize) {
     let old_no_ext = old_rel.strip_suffix(".md").unwrap_or(old_rel);
     let new_no_ext = new_rel.strip_suffix(".md").unwrap_or(new_rel);
     let old_base = Path::new(old_no_ext)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(old_no_ext);
+    let new_base = Path::new(new_no_ext)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(new_no_ext);
+    let next_alias = new_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(new_base);
+    let path_changed = old_no_ext != new_no_ext;
 
     let mut count = 0usize;
     let out = wikilink_re()
@@ -326,13 +423,27 @@ pub fn rewrite_wikilinks(content: &str, old_rel: &str, new_rel: &str) -> (String
             if target_no_ext.eq_ignore_ascii_case(old_no_ext)
                 || target_no_ext.eq_ignore_ascii_case(old_base)
             {
+                let updated_alias = alias.map(|a| {
+                    let trimmed = a.trim();
+                    let mirrors_old = trimmed.eq_ignore_ascii_case(old_base)
+                        || old_title.is_some_and(|ot| trimmed.eq_ignore_ascii_case(ot.trim()));
+                    if mirrors_old && trimmed != next_alias {
+                        next_alias
+                    } else {
+                        a
+                    }
+                });
+                let alias_changed = updated_alias != alias;
+                if !path_changed && !alias_changed {
+                    return full.to_string();
+                }
                 count += 1;
                 let mut rebuilt = String::from(new_no_ext);
                 if let Some(h) = head {
                     rebuilt.push('#');
                     rebuilt.push_str(h);
                 }
-                if let Some(a) = alias {
+                if let Some(a) = updated_alias {
                     rebuilt.push_str(pipe_sep);
                     rebuilt.push_str(a);
                 }
@@ -345,21 +456,26 @@ pub fn rewrite_wikilinks(content: &str, old_rel: &str, new_rel: &str) -> (String
     (out, count)
 }
 
-pub fn sanitize_filename(title: &str) -> String {
+pub fn sanitize_filename_opt(title: &str) -> Option<String> {
     let cleaned: String = title
         .trim()
         .chars()
         .map(|c| match c {
-            '/' | '\\' | '\0' | '?' | '*' | '"' | '<' | '>' | '|' => '-',
+            '/' | '\\' | '\0' | '?' | '*' | '"' | '<' | '>' | '|' | '[' | ']' | '#' | '^' => '-',
             _ => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.');
-    if trimmed.is_empty() {
-        format!("Note {}", Local::now().format("%Y-%m-%d %H%M%S"))
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() || trimmed.chars().all(|c| c == '-') {
+        None
     } else {
-        trimmed.chars().take(120).collect()
+        Some(trimmed.chars().take(120).collect::<String>().trim_end().to_string())
     }
+}
+
+pub fn sanitize_filename(title: &str) -> String {
+    sanitize_filename_opt(title)
+        .unwrap_or_else(|| format!("Note {}", Local::now().format("%Y-%m-%d %H%M%S")))
 }
 
 #[cfg(test)]
@@ -381,5 +497,30 @@ mod tests {
         );
         assert_eq!(n, 1);
         assert_eq!(rewritten, "| [[Reference/Foo\\|Foo label]] |");
+    }
+
+    #[test]
+    fn leading_h1_and_description_sync_and_alias_rewrite() {
+        let doc = "---\ntype: task\ndescription: \"Cookie\"\n---\n\n# Rory cookie recipe biscoff\nCookie Ingredients\n";
+        assert_eq!(leading_h1(doc).as_deref(), Some("Rory cookie recipe biscoff"));
+        assert_eq!(leading_h1("---\ntype: note\n---\nIntro\n\n# Section\n"), None);
+
+        let synced = sync_frontmatter_description(doc, &["Cookie"], "Rory cookie recipe biscoff")
+            .expect("matching description should update");
+        assert!(synced.contains("description: \"Rory cookie recipe biscoff\""));
+
+        let custom = "---\ndescription: \"Keep custom summary\"\n---\n# Cookie\n";
+        assert!(sync_frontmatter_description(custom, &["Cookie"], "New Title").is_none());
+
+        let (board_out, n) = rewrite_wikilinks_with_titles(
+            "- [ ] [[Inbox/Cookie|Cookie]]\n- [ ] [[Inbox/Cookie|custom label]]\n",
+            "Inbox/Cookie.md",
+            "Inbox/Rory cookie recipe biscoff.md",
+            Some("Cookie"),
+            Some("Rory cookie recipe biscoff"),
+        );
+        assert_eq!(n, 2);
+        assert!(board_out.contains("[[Inbox/Rory cookie recipe biscoff|Rory cookie recipe biscoff]]"));
+        assert!(board_out.contains("[[Inbox/Rory cookie recipe biscoff|custom label]]"));
     }
 }

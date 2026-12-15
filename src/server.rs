@@ -12,8 +12,9 @@ use crate::reports::{
     set_pin, set_saved, sync_pins, ReportEntry, ReportKeepState, ReportState,
 };
 use crate::vault::{
-    atomic_write, move_to_trash, resolve_vault_path, rewrite_wikilinks,
-    sanitize_filename, sha256_str, write_note_safe, WriteOutcome,
+    atomic_write, leading_h1, move_to_trash, resolve_vault_path, rewrite_wikilinks_with_titles,
+    sanitize_filename, sanitize_filename_opt, sha256_str, sync_frontmatter_description,
+    write_note_safe, WriteOutcome,
 };
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
@@ -507,6 +508,100 @@ struct PutNoteReq {
     base_content: Option<String>,
 }
 
+fn is_protected_from_auto_rename(cfg: &Config, rel: &str) -> bool {
+    if !rel.ends_with(".md") || rel.eq_ignore_ascii_case(&cfg.board_path) {
+        return true;
+    }
+    for pinned in &cfg.pinned_paths {
+        let p = pinned.trim().trim_start_matches('/');
+        if p.is_empty() {
+            continue;
+        }
+        if rel.eq_ignore_ascii_case(p)
+            || (!p.ends_with(".md") && rel.eq_ignore_ascii_case(&format!("{p}.md")))
+        {
+            return true;
+        }
+    }
+    for hidden in &cfg.hidden_paths {
+        let h = hidden.trim().trim_matches('/');
+        if h.is_empty() {
+            continue;
+        }
+        if rel.eq_ignore_ascii_case(h)
+            || rel
+                .to_ascii_lowercase()
+                .starts_with(&format!("{}/", h.to_ascii_lowercase()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+async fn rewrite_vault_wikilinks(
+    state: &AppState,
+    from_clean: &str,
+    to_clean: &str,
+    old_title: Option<&str>,
+    new_title: Option<&str>,
+) -> (usize, usize) {
+    let mut rewritten_files = 0usize;
+    let mut rewritten_links = 0usize;
+    let mut idx_paths: Vec<String> = {
+        let idx = state.index.read().await;
+        idx.notes
+            .iter()
+            .filter(|n| !n.is_base && n.path != from_clean)
+            .map(|n| n.path.clone())
+            .collect()
+    };
+    if !idx_paths.iter().any(|p| p == to_clean) {
+        idx_paths.push(to_clean.to_string());
+    }
+    if !idx_paths.iter().any(|p| p == &state.config.board_path) {
+        idx_paths.push(state.config.board_path.clone());
+    }
+    for rel in idx_paths {
+        let p = state.config.vault.join(&rel);
+        if let Ok(content) = fs::read_to_string(&p) {
+            let (updated, n) =
+                rewrite_wikilinks_with_titles(&content, from_clean, to_clean, old_title, new_title);
+            if n > 0 && atomic_write(&p, updated.as_bytes()).is_ok() {
+                rewritten_files += 1;
+                rewritten_links += n;
+            }
+        }
+    }
+    (rewritten_files, rewritten_links)
+}
+
+fn resolve_board_titles(board: &mut crate::board::Board, idx: &VaultIndex) {
+    for lane in &mut board.lanes {
+        for card in &mut lane.cards {
+            let Some(target) = &card.target else {
+                continue;
+            };
+            let Some(note) = idx.resolve_link(target) else {
+                continue;
+            };
+            let stem = std::path::Path::new(&note.path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            let is_custom_alias = note.title.eq_ignore_ascii_case(stem)
+                && !card.title.eq_ignore_ascii_case(stem)
+                && sanitize_filename(&card.title) != stem;
+            if !is_custom_alias
+                && note.title != card.title
+                && sanitize_filename(&card.title) != note.title
+            {
+                card.title = note.title.clone();
+            }
+        }
+    }
+}
+
 async fn put_note(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -517,6 +612,14 @@ async fn put_note(
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
+    let prev_content = fs::read_to_string(&full).ok();
+    let old_h1 = prev_content.as_deref().and_then(leading_h1);
+    let old_stem = std::path::Path::new(&clean)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+
     let header_sha = headers
         .get(header::IF_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -529,14 +632,87 @@ async fn put_note(
         base_sha.as_deref(),
         req.base_content.as_deref(),
     ) {
-        Ok(WriteOutcome::Written { sha256, merged }) => {
+        Ok(WriteOutcome::Written { mut sha256, merged }) => {
+            let mut final_content = if merged {
+                fs::read_to_string(&full).unwrap_or_else(|_| req.content.clone())
+            } else {
+                req.content.clone()
+            };
+            let mut final_path = clean.clone();
+            let mut renamed_from: Option<String> = None;
+            let mut content_updated = false;
+
+            if !is_protected_from_auto_rename(&state.config, &clean)
+                && let (Some(prev_h1), Some(new_h1)) =
+                    (old_h1.as_deref(), leading_h1(&final_content))
+                && prev_h1 != new_h1
+            {
+                if let Some(updated) =
+                    sync_frontmatter_description(&final_content, &[&old_stem, prev_h1], &new_h1)
+                    && atomic_write(&full, updated.as_bytes()).is_ok()
+                {
+                    sha256 = sha256_str(&updated);
+                    final_content = updated;
+                    content_updated = true;
+                }
+                if let Some(new_stem) = sanitize_filename_opt(&new_h1) {
+                    let target_rel = match clean.rsplit_once('/') {
+                        Some((dir, _)) => format!("{dir}/{new_stem}.md"),
+                        None => format!("{new_stem}.md"),
+                    };
+                    if target_rel != clean {
+                        let target_full = state.config.vault.join(&target_rel);
+                        let same_file = target_full.exists()
+                            && fs::canonicalize(&full).ok() == fs::canonicalize(&target_full).ok();
+                        if (!target_full.exists() || same_file)
+                            && fs::rename(&full, &target_full).is_ok()
+                        {
+                            rewrite_vault_wikilinks(
+                                &state,
+                                &clean,
+                                &target_rel,
+                                Some(prev_h1),
+                                Some(&new_h1),
+                            )
+                            .await;
+                            renamed_from = Some(clean.clone());
+                            final_path = target_rel;
+                        } else {
+                            rewrite_vault_wikilinks(
+                                &state,
+                                &clean,
+                                &clean,
+                                Some(prev_h1),
+                                Some(&new_h1),
+                            )
+                            .await;
+                        }
+                    } else {
+                        rewrite_vault_wikilinks(
+                            &state,
+                            &clean,
+                            &clean,
+                            Some(prev_h1),
+                            Some(&new_h1),
+                        )
+                        .await;
+                    }
+                }
+            }
+
             state.refresh("put_note").await;
-            Json(serde_json::json!({
-                "path": clean,
+            let mut resp = serde_json::json!({
+                "path": final_path,
                 "sha256": sha256,
                 "merged": merged,
-            }))
-            .into_response()
+            });
+            if let Some(old_path) = renamed_from {
+                resp["renamed_from"] = serde_json::Value::String(old_path);
+            }
+            if content_updated {
+                resp["content"] = serde_json::Value::String(final_content);
+            }
+            Json(resp).into_response()
         }
         Ok(WriteOutcome::Conflict {
             current_sha256,
@@ -592,32 +768,14 @@ async fn move_note(State(state): State<AppState>, Json(req): Json<MoveReq>) -> R
         && let Err(e) = fs::create_dir_all(parent) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
         }
+    let old_h1 = fs::read_to_string(&from_full).ok().and_then(|c| leading_h1(&c));
     if let Err(e) = fs::rename(&from_full, &to_full) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
 
     // Rewrite incoming wikilinks across all .md files (including TODO.md)
-    let mut rewritten_files = 0usize;
-    let mut rewritten_links = 0usize;
-    let mut idx_paths: Vec<String> = {
-        let idx = state.index.read().await;
-        idx.notes
-            .iter()
-            .filter(|n| !n.is_base && n.path != from_clean)
-            .map(|n| n.path.clone())
-            .collect()
-    };
-    idx_paths.push(to_clean.clone());
-    for rel in idx_paths {
-        let p = state.config.vault.join(&rel);
-        if let Ok(content) = fs::read_to_string(&p) {
-            let (updated, n) = rewrite_wikilinks(&content, &from_clean, &to_clean);
-            if n > 0 && atomic_write(&p, updated.as_bytes()).is_ok() {
-                rewritten_files += 1;
-                rewritten_links += n;
-            }
-        }
-    }
+    let (rewritten_files, rewritten_links) =
+        rewrite_vault_wikilinks(&state, &from_clean, &to_clean, old_h1.as_deref(), None).await;
 
     state.refresh("move_note").await;
     Json(serde_json::json!({
@@ -859,7 +1017,11 @@ async fn get_board(State(state): State<AppState>) -> Response {
         }
     };
     let sha = sha256_str(&content);
-    let board = parse_board(&content);
+    let mut board = parse_board(&content);
+    {
+        let idx = state.index.read().await;
+        resolve_board_titles(&mut board, &idx);
+    }
     Json(serde_json::json!({
         "path": state.config.board_path,
         "sha256": sha,
@@ -903,6 +1065,10 @@ async fn board_add(State(state): State<AppState>, Json(req): Json<BoardAddReq>) 
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
     state.refresh("board_add").await;
+    {
+        let idx = state.index.read().await;
+        resolve_board_titles(&mut board, &idx);
+    }
     Json(serde_json::json!({
         "lanes": board.lanes,
         "sha256": sha256_str(&serialized),
@@ -950,6 +1116,10 @@ async fn board_promote(
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
     state.refresh("board_promote").await;
+    {
+        let idx = state.index.read().await;
+        resolve_board_titles(&mut board, &idx);
+    }
     Json(serde_json::json!({
         "lanes": board.lanes,
         "sha256": sha256_str(&serialized),
@@ -980,6 +1150,10 @@ async fn board_move(State(state): State<AppState>, Json(req): Json<BoardMoveReq>
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
     state.refresh("board_move").await;
+    {
+        let idx = state.index.read().await;
+        resolve_board_titles(&mut board, &idx);
+    }
     Json(serde_json::json!({ "lanes": board.lanes, "sha256": sha256_str(&serialized) }))
         .into_response()
 }
@@ -1004,6 +1178,10 @@ async fn board_remove(State(state): State<AppState>, Json(req): Json<BoardRemove
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
     state.refresh("board_remove").await;
+    {
+        let idx = state.index.read().await;
+        resolve_board_titles(&mut board, &idx);
+    }
     Json(serde_json::json!({ "lanes": board.lanes, "sha256": sha256_str(&serialized) }))
         .into_response()
 }

@@ -1414,3 +1414,210 @@ async fn share_video_passthrough_and_transcode_cache_with_range() {
     assert_eq!(header(&media_range, "content-length"), "8");
     assert!(header(&media_range, "content-disposition").starts_with("inline; filename=\""));
 }
+
+#[tokio::test]
+async fn editing_note_h1_renames_file_and_syncs_board_and_incoming_links() {
+    let (dir, state) = setup_vault();
+    let app = build_router(state);
+
+    // Add both a self-titled link and a custom-alias link in another note before board_add refreshes the index.
+    fs::write(
+        dir.path().join("Reference/Recipes.md"),
+        "---\ntype: reference\ntags:\n  - personal\n---\n# Recipes\n\n- [[Inbox/Cookie|Cookie]]\n- [[Inbox/Cookie|biscoff notes]]\n",
+    )
+    .unwrap();
+
+    // 1. Add a card "Cookie" to Backlog (creates Inbox/Cookie.md + [[Inbox/Cookie|Cookie]]).
+    let r = app
+        .clone()
+        .oneshot(
+            Request::post("/api/board/add")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"lane":"Backlog","title":"Cookie","create_note":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let added = json_body(r).await;
+    assert_eq!(added["path"], "Inbox/Cookie.md");
+
+    let note = json_body(get(&app, "/api/notes/Inbox/Cookie.md", &[]).await).await;
+    let orig_content = note["content"].as_str().unwrap().to_string();
+    let orig_sha = note["sha256"].as_str().unwrap().to_string();
+
+    // 2. Edit the note's H1 title via PUT /api/notes/Inbox/Cookie.md.
+    let edited = orig_content.replace(
+        "# Cookie",
+        "# Rory cookie recipe biscoff\n1 large egg\n1 jar Biscoff spread",
+    );
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::put("/api/notes/Inbox/Cookie.md")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": edited,
+                        "base_sha256": orig_sha,
+                        "base_content": orig_content,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let saved = json_body(put_resp).await;
+    assert_eq!(saved["path"], "Inbox/Rory cookie recipe biscoff.md");
+    assert_eq!(saved["renamed_from"], "Inbox/Cookie.md");
+    let updated_content = saved["content"].as_str().expect("server returns synced frontmatter content");
+    assert!(updated_content.contains("description: \"Rory cookie recipe biscoff\""));
+    let updated_sha = saved["sha256"].as_str().unwrap().to_string();
+
+    // 3. File renamed on disk, TODO.md card updated, incoming links rewritten cleanly.
+    assert!(!dir.path().join("Inbox/Cookie.md").exists());
+    assert!(dir.path().join("Inbox/Rory cookie recipe biscoff.md").exists());
+
+    let todo_disk = fs::read_to_string(dir.path().join("TODO.md")).unwrap();
+    assert!(
+        todo_disk.contains("[[Inbox/Rory cookie recipe biscoff|Rory cookie recipe biscoff]]"),
+        "TODO.md must stay synced with renamed title: {todo_disk}"
+    );
+    assert!(!todo_disk.contains("[[Inbox/Cookie|Cookie]]"));
+
+    let recipes_disk = fs::read_to_string(dir.path().join("Reference/Recipes.md")).unwrap();
+    assert!(recipes_disk.contains("[[Inbox/Rory cookie recipe biscoff|Rory cookie recipe biscoff]]"));
+    assert!(recipes_disk.contains("[[Inbox/Rory cookie recipe biscoff|biscoff notes]]"));
+
+    let board = json_body(get(&app, "/api/board", &[]).await).await;
+    let backlog = &board["lanes"][0]["cards"];
+    assert_eq!(backlog[0]["title"], "Rory cookie recipe biscoff");
+    assert_eq!(backlog[0]["target"], "Inbox/Rory cookie recipe biscoff");
+
+    // 4. Subsequent body-only edit at the new path does not conflict or rename.
+    let edited2 = format!("{updated_content}\nChill dough 3hrs.\n");
+    let put_resp2 = app
+        .clone()
+        .oneshot(
+            Request::put("/api/notes/Inbox/Rory%20cookie%20recipe%20biscoff.md")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": edited2,
+                        "base_sha256": updated_sha,
+                        "base_content": updated_content,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp2.status(), StatusCode::OK);
+    let saved2 = json_body(put_resp2).await;
+    assert_eq!(saved2["path"], "Inbox/Rory cookie recipe biscoff.md");
+    assert!(saved2.get("renamed_from").is_none());
+}
+
+#[tokio::test]
+async fn external_h1_edit_syncs_board_title_and_protected_or_colliding_notes_stay_safe() {
+    let (dir, _old) = setup_vault();
+    let v = dir.path();
+    fs::write(v.join("PROMPTS.md"), "---\ntype: reference\n---\n# Prompts\n\nKeep me.\n").unwrap();
+    fs::write(
+        v.join("Inbox/Taken.md"),
+        "---\ntype: task\n---\n# Taken\n\nExisting note.\n",
+    )
+    .unwrap();
+    let cfg = Config {
+        vault: v.to_path_buf(),
+        pinned_reports_path: Some(v.join(".folio-test-pins.json")),
+        pinned_paths: vec!["PROMPTS.md".into()],
+        ..Config::default()
+    };
+    let state = AppState::new(cfg);
+    let app = build_router(state.clone());
+
+    // 0. Custom alias on a board card whose note H1 matches its filename stem is preserved.
+    let todo_path = v.join("TODO.md");
+    let orig_todo = fs::read_to_string(&todo_path).unwrap();
+    fs::write(
+        &todo_path,
+        orig_todo.replace(
+            "- [ ] [[Inbox/Task One|Task One]]",
+            "- [ ] [[Inbox/Task One|Task One]]\n- [ ] [[Reference/Alpha|Alpha kickoff]]",
+        ),
+    )
+    .unwrap();
+
+    // 1. External edit of H1 on disk (without touching TODO.md) still shows live title on /api/board.
+    fs::write(
+        v.join("Inbox/Task One.md"),
+        "---\ntype: task\ntags:\n  - tools\n---\n# Task One Revised\n\nCheck [[Alpha]].\n",
+    )
+    .unwrap();
+    state.refresh("external").await;
+    let board = json_body(get(&app, "/api/board", &[]).await).await;
+    let cards = board["lanes"][0]["cards"].as_array().unwrap();
+    let card = cards
+        .iter()
+        .find(|c| c["target"] == "Inbox/Task One")
+        .expect("Task One card");
+    assert_eq!(card["title"], "Task One Revised");
+    let custom_card = cards
+        .iter()
+        .find(|c| c["target"] == "Reference/Alpha")
+        .expect("Alpha custom alias card");
+    assert_eq!(custom_card["title"], "Alpha kickoff");
+
+    // 2. Pinned note PROMPTS.md never auto-renames when its H1 changes.
+    let prompts_put = app
+        .clone()
+        .oneshot(
+            Request::put("/api/notes/PROMPTS.md")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": "---\ntype: reference\n---\n# Renamed Prompts\n\nKeep me.\n"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prompts_put.status(), StatusCode::OK);
+    let prompts_saved = json_body(prompts_put).await;
+    assert_eq!(prompts_saved["path"], "PROMPTS.md");
+    assert!(v.join("PROMPTS.md").exists());
+    assert!(!v.join("Renamed Prompts.md").exists());
+
+    // 3. Collision with an existing note does not overwrite it, but still syncs the board alias.
+    let collide_put = app
+        .clone()
+        .oneshot(
+            Request::put("/api/notes/Inbox/Task%20One.md")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": "---\ntype: task\ntags:\n  - tools\n---\n# Taken\n\nCheck [[Alpha]].\n"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(collide_put.status(), StatusCode::OK);
+    let collide_saved = json_body(collide_put).await;
+    assert_eq!(collide_saved["path"], "Inbox/Task One.md");
+    assert!(fs::read_to_string(v.join("Inbox/Taken.md")).unwrap().contains("Existing note."));
+    assert!(fs::read_to_string(v.join("TODO.md")).unwrap().contains("[[Inbox/Task One|Taken]]"));
+}

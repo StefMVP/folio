@@ -319,9 +319,20 @@ async function desktop() {
     const opened = await waitFor(page, `location.pathname.endsWith("/Inbox/Write%20e2e%20tests.md") && document.querySelector(".doc .md h1")?.textContent === "Write e2e tests"`);
     const bodyBlks = await page.evaluate(() => document.querySelectorAll(".doc .md .blk").length);
     check(inp.id === "newtask" && !inp.ph && added && opened && bodyBlks === 1, "inline + has no placeholder, adds card, opens note automatically, and does not duplicate title in body");
+    await clickSel(page, ".doc .md .blk");
+    await waitFor(page, `!!document.querySelector(".doc .md.editing textarea")`);
+    await page.evaluate(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>(".doc .md.editing textarea")!;
+      ta.value = "# Write full e2e tests\n\nCover title sync.";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      ta.blur();
+    });
+    const renamedUrl = await waitFor(page, `location.pathname.endsWith("/Inbox/Write%20full%20e2e%20tests.md")`);
+    const renamedBoard = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.title === "Write full e2e tests" && c.target === "Inbox/Write full e2e tests"));
+    check(renamedUrl && renamedBoard, "editing a note H1 renames the note URL and syncs the Kanban card title");
     await open(page, "/todo", ".board .card");
     const cardTarget = await page.evaluate(() => {
-      const c = [...document.querySelectorAll('.col[data-col="1"] .card')].find((e) => e.textContent?.includes("Write e2e tests"));
+      const c = [...document.querySelectorAll('.col[data-col="1"] .card')].find((e) => e.textContent?.includes("Write full e2e tests"));
       return c?.getAttribute("data-open") ?? null;
     });
     await clickSel(page, '.col[data-col="1"] .card[data-open]');

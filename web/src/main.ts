@@ -528,17 +528,30 @@ function metaHtml(n: Note | undefined, withSource: boolean) {
 
 const fit = (ta: HTMLTextAreaElement) => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
 
+function splitDocBody(content: string) {
+  const fmEnd = parseDoc(content).fmEnd;
+  const body = content.slice(fmEnd).replace(/^\n+/, "");
+  const leadN = content.slice(fmEnd).length - body.length;
+  return { fmEnd, leadN, prefix: content.slice(0, fmEnd + leadN), body };
+}
+
+type PutNoteResp = {
+  path: string;
+  renamed_from?: string | null;
+  sha256: string;
+  merged: boolean;
+  content?: string | null;
+};
+
 let flushEdit: (() => void) | null = null;
 function startEdit(el: HTMLElement | null, atStart = false) {
   const mdEl = el?.classList.contains("md") ? el : el?.closest<HTMLElement>(".md");
   if (!mdEl || mdEl.classList.contains("editing")) return;
-  const path = mdEl.dataset.doc;
-  const d = path ? S.docs.get(path) : null;
-  if (!path || !d) return;
+  const initialPath = mdEl.dataset.doc;
+  const d = initialPath ? S.docs.get(initialPath) : null;
+  if (!initialPath || !d) return;
   const parsed = parseDoc(d.content);
-  const fmEnd = parsed.fmEnd;
-  const bodySrc = d.content.slice(fmEnd).replace(/^\n+/, "");
-  const leadN = d.content.slice(fmEnd).length - bodySrc.length;
+  const { fmEnd, leadN, body: bodySrc } = splitDocBody(d.content);
   let caret = atStart ? 0 : bodySrc.length;
   if (el && el.dataset.b !== undefined) {
     const b = parsed.blocks[+el.dataset.b];
@@ -557,56 +570,108 @@ function startEdit(el: HTMLElement | null, atStart = false) {
   ta.focus({ preventScroll: true });
   ta.setSelectionRange(caret, caret);
   ta.addEventListener("input", () => { $("pre", mdEl)!.innerHTML = hl(ta.value); fit(ta); });
+  const curPath = () => mdEl.dataset.doc || initialPath;
   flushEdit = () => {
-    const doc = S.docs.get(path);
+    const p = curPath();
+    const doc = S.docs.get(p);
     if (!doc) return;
     const base = doc.content;
-    const oldBody = base.slice(fmEnd + leadN).replace(/\s+$/, "");
+    const parts = splitDocBody(base);
+    const oldBody = parts.body.replace(/\s+$/, "");
     const nextBody = ta.value.replace(/\s+$/, "");
     if (nextBody !== oldBody) {
-      const next = base.slice(0, fmEnd + leadN) + nextBody + "\n";
+      const next = parts.prefix + nextBody + "\n";
       doc.content = next;
-      saveNote(path, next, base);
+      saveNote(p, next, base, mdEl);
     }
     toast("Saved");
   };
-  ta.addEventListener("blur", () => { flushEdit = null; commitDoc(mdEl, path, fmEnd, leadN, ta.value); }, { once: true });
+  ta.addEventListener("blur", () => { flushEdit = null; commitDoc(mdEl, curPath(), ta.value); }, { once: true });
   if (S.view === "editor") { setQ("edit", "1"); $("#app")!.classList.add("m-editing"); }
 }
-function commitDoc(mdEl: HTMLElement, path: string, fmEnd: number, leadN: number, val: string) {
+function commitDoc(mdEl: HTMLElement, path: string, val: string) {
   if (S.view === "editor") { setQ("edit", null); $("#app")!.classList.remove("m-editing"); }
   const d = S.docs.get(path);
   mdEl.classList.remove("editing");
   if (!d) return;
   const base = d.content;
-  const oldBody = base.slice(fmEnd + leadN).replace(/\s+$/, "");
+  const parts = splitDocBody(base);
+  const oldBody = parts.body.replace(/\s+$/, "");
   const nextBody = val.replace(/\s+$/, "");
   if (nextBody === oldBody) {
     rerenderDoc(path);
     flushDirty();
     return;
   }
-  const next = base.slice(0, fmEnd + leadN) + nextBody + "\n";
+  const next = parts.prefix + nextBody + "\n";
   d.content = next;
   rerenderDoc(path);
-  saveNote(path, next, base);
+  saveNote(path, next, base, mdEl);
 }
 const saving = new Map<string, Promise<void>>();
-function saveNote(path: string, content: string, baseContent: string) {
-  const prev = saving.get(path) ?? Promise.resolve();
+const renamedTo = new Map<string, string>();
+function resolveSavedPath(path: string): string {
+  let cur = path;
+  for (let i = 0; i < 8; i++) {
+    const next = renamedTo.get(cur);
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+function saveNote(path: string, content: string, baseContent: string, mdEl?: HTMLElement) {
+  const queueKey = resolveSavedPath(path);
+  const prev = saving.get(queueKey) ?? saving.get(path) ?? Promise.resolve();
   const p = prev.then(async () => {
-    const d = S.docs.get(path)!;
+    const activePath = resolveSavedPath(path);
+    const d = S.docs.get(activePath);
+    if (!d) return;
+    const bodyChangedFromRename = activePath !== path;
+    const sendContent = bodyChangedFromRename
+      ? splitDocBody(d.content).prefix + splitDocBody(content).body
+      : content;
+    const sendBase = bodyChangedFromRename ? d.content : baseContent;
     try {
-      const r = await api<{ sha256: string; merged: boolean }>("/notes/" + encodePath(path), { method: "PUT", body: { content, base_sha256: d.sha, base_content: baseContent } });
+      const r = await api<PutNoteResp>("/notes/" + encodePath(activePath), {
+        method: "PUT",
+        body: { content: sendContent, base_sha256: d.sha, base_content: sendBase },
+      });
+      const nextPath = r.path || activePath;
+      const nextContent = r.content ?? sendContent;
+      if (nextPath !== activePath) {
+        renamedTo.delete(nextPath);
+        renamedTo.set(activePath, nextPath);
+        S.docs.delete(activePath);
+        S.docs.set(nextPath, { content: nextContent, sha: r.sha256 });
+        if (mdEl && mdEl.dataset.doc === activePath) mdEl.dataset.doc = nextPath;
+        const liveMd = $<HTMLElement>(`.md[data-doc="${CSS.escape(activePath)}"]`);
+        if (liveMd) liveMd.dataset.doc = nextPath;
+        if (S.view === "editor" && S.path === activePath) {
+          S.path = nextPath;
+          history.replaceState(null, "", "/note/" + encodePath(nextPath) + location.search);
+        }
+        if (S.sel === activePath) {
+          S.sel = nextPath;
+          if (S.view === "inbox") setQ("sel", nextPath);
+        }
+        if (r.merged) { await loadDoc(nextPath, true); rerenderDoc(nextPath); toast("Merged with a newer version"); }
+        void refreshAll();
+        return;
+      }
       d.sha = r.sha256;
-      if (r.merged) { await loadDoc(path, true); rerenderDoc(path); toast("Merged with a newer version"); }
+      d.content = nextContent;
+      if (r.merged) { await loadDoc(activePath, true); rerenderDoc(activePath); toast("Merged with a newer version"); }
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) { toast("Conflict. Loaded the newer version.", { err: true }); await loadDoc(path, true); rerenderDoc(path); }
+      if (e instanceof ApiError && e.status === 409) { toast("Conflict. Loaded the newer version.", { err: true }); await loadDoc(activePath, true); rerenderDoc(activePath); }
       else toast("Save failed: " + (e as Error).message, { err: true });
     }
   });
-  saving.set(path, p);
-  p.finally(() => { if (saving.get(path) === p) saving.delete(path); flushDirty(); });
+  saving.set(queueKey, p);
+  p.finally(() => {
+    if (saving.get(queueKey) === p) saving.delete(queueKey);
+    if (saving.size === 0) renamedTo.clear();
+    flushDirty();
+  });
 }
 function rerenderDoc(path: string) {
   if (S.view === "editor" && S.path === path) {
@@ -1751,6 +1816,9 @@ function softRender() {
   } else if (S.view === "editor") {
     const d = S.docs.get(S.path), meta = S.byPath.get(S.path);
     if (!meta) return; // deleted or moved elsewhere: keep what is on screen
+    const crumb = $("#top .crumb b");
+    if (crumb) crumb.textContent = meta.title;
+    document.title = titleFor();
     if (!d || d.sha !== meta.sha256) ensureEditor();
   } else if (S.view === "reports") {
     if ($("#ritems") || $(".rbar")) syncReportControls(); else render();
