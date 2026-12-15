@@ -667,36 +667,18 @@ async fn put_note(
                         if (!target_full.exists() || same_file)
                             && fs::rename(&full, &target_full).is_ok()
                         {
-                            rewrite_vault_wikilinks(
-                                &state,
-                                &clean,
-                                &target_rel,
-                                Some(prev_h1),
-                                Some(&new_h1),
-                            )
-                            .await;
                             renamed_from = Some(clean.clone());
                             final_path = target_rel;
-                        } else {
-                            rewrite_vault_wikilinks(
-                                &state,
-                                &clean,
-                                &clean,
-                                Some(prev_h1),
-                                Some(&new_h1),
-                            )
-                            .await;
                         }
-                    } else {
-                        rewrite_vault_wikilinks(
-                            &state,
-                            &clean,
-                            &clean,
-                            Some(prev_h1),
-                            Some(&new_h1),
-                        )
-                        .await;
                     }
+                    rewrite_vault_wikilinks(
+                        &state,
+                        &clean,
+                        &final_path,
+                        Some(prev_h1),
+                        Some(&new_h1),
+                    )
+                    .await;
                 }
             }
 
