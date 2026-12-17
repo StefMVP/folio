@@ -1,4 +1,4 @@
-use crate::board::parse_board;
+use crate::board::{parse_board, CardTitleSource};
 use crate::config::Config;
 use crate::index::VaultIndex;
 use serde::Serialize;
@@ -85,9 +85,10 @@ pub fn run_lints(cfg: &Config, index: &VaultIndex) -> Vec<LintItem> {
         }
     }
 
-    // 3. Cards waiting in Done / File to note on the board
+    // 3. Cards waiting in Done / File to note, plus drifted board card links/aliases
     if let Some(board_body) = index.bodies.get(&cfg.board_path) {
-        let board = parse_board(board_body);
+        let mut board = parse_board(board_body);
+        board.resolve_cards(index);
         let pending: usize = board
             .lanes
             .iter()
@@ -108,6 +109,22 @@ pub fn run_lints(cfg: &Config, index: &VaultIndex) -> Vec<LintItem> {
                 fixable: false,
                 action: "Run".into(),
             });
+        }
+        for lane in &board.lanes {
+            for card in &lane.cards {
+                if let CardTitleSource::NoteDrifted { note_path } = &card.title_source {
+                    items.push(LintItem {
+                        id: format!("board:drift:{note_path}"),
+                        kind: "board-title-drift".into(),
+                        severity: "warn".into(),
+                        title: "Board card link drifted from note title".into(),
+                        detail: format!("{} -> {}", card.raw, card.title),
+                        path: cfg.board_path.clone(),
+                        fixable: true,
+                        action: "Run".into(),
+                    });
+                }
+            }
         }
     }
 

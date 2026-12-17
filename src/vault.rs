@@ -14,9 +14,44 @@ pub struct Heading {
     pub line: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteTitleSource {
+    LeadingH1,
+    FilenameStem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteTitle {
+    LeadingH1(String),
+    FilenameStem(String),
+}
+
+impl NoteTitle {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::LeadingH1(s) | Self::FilenameStem(s) => s,
+        }
+    }
+
+    pub fn source(&self) -> NoteTitleSource {
+        match self {
+            Self::LeadingH1(_) => NoteTitleSource::LeadingH1,
+            Self::FilenameStem(_) => NoteTitleSource::FilenameStem,
+        }
+    }
+
+    pub fn into_string(self) -> String {
+        match self {
+            Self::LeadingH1(s) | Self::FilenameStem(s) => s,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedNote {
     pub title: String,
+    pub title_source: NoteTitleSource,
     pub frontmatter: BTreeMap<String, serde_json::Value>,
     pub tags: Vec<String>,
     pub outgoing_links: Vec<String>,
@@ -189,11 +224,41 @@ fn inline_tag_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?:^|[\s(])#([A-Za-z][A-Za-z0-9_/-]*)").unwrap())
 }
 
+/// Parse a CommonMark ATX heading line (`# Heading` .. `###### Heading`).
+/// Requires whitespace after the leading `#` sequence so inline `#tags` are never misparsed as H1.
+pub fn parse_atx_heading(line: &str) -> Option<(u8, String)> {
+    let trimmed = line.trim();
+    let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let after = &trimmed[hashes..];
+    if !after.starts_with(' ') && !after.starts_with('\t') {
+        return None;
+    }
+    let content = after.trim();
+    let stripped = match content.rfind(|c: char| c != '#') {
+        Some(last_non_hash) => {
+            let tail = &content[last_non_hash + 1..];
+            if !tail.is_empty() && content[..=last_non_hash].ends_with(|c: char| c.is_whitespace()) {
+                content[..=last_non_hash].trim_end()
+            } else {
+                content
+            }
+        }
+        None => "",
+    };
+    if stripped.is_empty() {
+        None
+    } else {
+        Some((hashes as u8, stripped.to_string()))
+    }
+}
+
 pub fn parse_markdown(rel_path: &str, content: &str) -> ParsedNote {
     let (frontmatter, body) = split_frontmatter(content);
 
     let mut headings = Vec::new();
-    let mut h1_title: Option<String> = None;
     let mut in_code = false;
     let mut excerpt_lines = Vec::new();
 
@@ -206,21 +271,12 @@ pub fn parse_markdown(rel_path: &str, content: &str) -> ParsedNote {
         if in_code {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix('#') {
-            let hashes = 1 + rest.chars().take_while(|c| *c == '#').count();
-            if hashes <= 6 {
-                let text = trimmed[hashes..].trim().to_string();
-                if !text.is_empty() {
-                    if hashes == 1 && h1_title.is_none() {
-                        h1_title = Some(text.clone());
-                    }
-                    headings.push(Heading {
-                        level: hashes as u8,
-                        text,
-                        line: idx + 1,
-                    });
-                }
-            }
+        if let Some((level, text)) = parse_atx_heading(trimmed) {
+            headings.push(Heading {
+                level,
+                text,
+                line: idx + 1,
+            });
         } else if !trimmed.is_empty()
             && !trimmed.starts_with("%%")
             && excerpt_lines.len() < 2
@@ -229,12 +285,9 @@ pub fn parse_markdown(rel_path: &str, content: &str) -> ParsedNote {
         }
     }
 
-    let file_stem = Path::new(rel_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(rel_path)
-        .to_string();
-    let title = h1_title.unwrap_or(file_stem);
+    let note_title = extract_note_title(rel_path, content);
+    let title_source = note_title.source();
+    let title = note_title.into_string();
 
     // Tags from frontmatter + inline #tags
     let mut tags: Vec<String> = Vec::new();
@@ -284,6 +337,7 @@ pub fn parse_markdown(rel_path: &str, content: &str) -> ParsedNote {
 
     ParsedNote {
         title,
+        title_source,
         frontmatter,
         tags,
         outgoing_links,
@@ -301,20 +355,44 @@ pub fn leading_h1(content: &str) -> Option<String> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            let text = rest.trim().trim_end_matches('#').trim();
-            return if text.is_empty() {
-                None
-            } else {
-                Some(text.to_string())
-            };
-        }
-        return None;
+        return match parse_atx_heading(trimmed) {
+            Some((1, text)) => Some(text),
+            _ => None,
+        };
     }
     None
 }
 
-/// Update `description:` in YAML frontmatter only when its current value matches one of `old_values`.
+/// Canonical note title: leading ATX H1 when present, otherwise filename stem.
+pub fn extract_note_title(rel_path: &str, content: &str) -> NoteTitle {
+    if let Some(h1) = leading_h1(content) {
+        return NoteTitle::LeadingH1(h1);
+    }
+    let file_stem = Path::new(rel_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(rel_path)
+        .to_string();
+    NoteTitle::FilenameStem(file_stem)
+}
+
+/// Make a title safe for use as the display alias in `[[target|alias]]` without mangling `/` or `:`.
+pub fn wikilink_alias(title: &str) -> String {
+    title
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '|' | '[' | ']' => '-',
+            '\r' | '\n' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Update `description:` in YAML frontmatter when its current value mirrors one of `old_values`
+/// (either directly or after filename sanitization for legacy notes).
 pub fn sync_frontmatter_description(
     content: &str,
     old_values: &[&str],
@@ -346,10 +424,21 @@ pub fn sync_frontmatter_description(
                 .and_then(|s| s.strip_suffix('"'))
                 .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
                 .unwrap_or(val);
-            if old_values
-                .iter()
-                .any(|old| !old.trim().is_empty() && unquoted.eq_ignore_ascii_case(old.trim()))
-            {
+            let unquoted_sanitized = sanitize_filename_opt(unquoted);
+            let mirrors_old = old_values.iter().any(|old| {
+                let ot = old.trim();
+                if ot.is_empty() {
+                    return false;
+                }
+                if unquoted.eq_ignore_ascii_case(ot) {
+                    return true;
+                }
+                match (unquoted_sanitized.as_deref(), sanitize_filename_opt(ot)) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+                    _ => false,
+                }
+            });
+            if mirrors_old && unquoted != escaped_new {
                 out_lines.push(format!("description: \"{escaped_new}\"{cr}"));
                 changed = true;
                 continue;
@@ -367,21 +456,52 @@ pub fn sync_frontmatter_description(
     Some(result)
 }
 
-/// Rewrite incoming wikilinks pointing to `old_rel` so they point to `new_rel`.
-pub fn rewrite_wikilinks(content: &str, old_rel: &str, new_rel: &str) -> (String, usize) {
-    rewrite_wikilinks_with_titles(content, old_rel, new_rel, None, None)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AliasRewriteMode {
+    /// Prose notes: update alias only when it mirrored the old stem or old title; preserve custom aliases.
+    PreserveCustomProseAliases,
+    /// Board (`TODO.md`): linked card alias ALWAYS matches the note's canonical title.
+    ForceCanonicalTitle,
 }
 
 /// Rewrite incoming wikilinks pointing to `old_rel` so they point to `new_rel`.
-/// When a link's alias mirrors the old filename stem (or `old_title`), update the alias
-/// to `new_title` (or the new stem) so board cards and self-titled links stay in sync
-/// while custom aliases remain intact.
+pub fn rewrite_wikilinks(content: &str, old_rel: &str, new_rel: &str) -> (String, usize) {
+    rewrite_wikilinks_with_mode(
+        content,
+        old_rel,
+        new_rel,
+        None,
+        None,
+        AliasRewriteMode::PreserveCustomProseAliases,
+    )
+}
+
+/// Rewrite incoming wikilinks pointing to `old_rel` so they point to `new_rel`, preserving custom prose aliases.
 pub fn rewrite_wikilinks_with_titles(
     content: &str,
     old_rel: &str,
     new_rel: &str,
     old_title: Option<&str>,
     new_title: Option<&str>,
+) -> (String, usize) {
+    rewrite_wikilinks_with_mode(
+        content,
+        old_rel,
+        new_rel,
+        old_title,
+        new_title,
+        AliasRewriteMode::PreserveCustomProseAliases,
+    )
+}
+
+/// Rewrite incoming wikilinks pointing to `old_rel` so they point to `new_rel` under an explicit alias policy.
+pub fn rewrite_wikilinks_with_mode(
+    content: &str,
+    old_rel: &str,
+    new_rel: &str,
+    old_title: Option<&str>,
+    new_title: Option<&str>,
+    mode: AliasRewriteMode,
 ) -> (String, usize) {
     let old_no_ext = old_rel.strip_suffix(".md").unwrap_or(old_rel);
     let new_no_ext = new_rel.strip_suffix(".md").unwrap_or(new_rel);
@@ -393,11 +513,16 @@ pub fn rewrite_wikilinks_with_titles(
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(new_no_ext);
-    let next_alias = new_title
+    let raw_next_alias = new_title
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(new_base);
-    let path_changed = old_no_ext != new_no_ext;
+    let safe_next_alias = wikilink_alias(raw_next_alias);
+    let next_alias = if safe_next_alias.is_empty() {
+        new_base
+    } else {
+        safe_next_alias.as_str()
+    };
 
     let mut count = 0usize;
     let out = wikilink_re()
@@ -423,18 +548,22 @@ pub fn rewrite_wikilinks_with_titles(
             if target_no_ext.eq_ignore_ascii_case(old_no_ext)
                 || target_no_ext.eq_ignore_ascii_case(old_base)
             {
-                let updated_alias = alias.map(|a| {
-                    let trimmed = a.trim();
-                    let mirrors_old = trimmed.eq_ignore_ascii_case(old_base)
-                        || old_title.is_some_and(|ot| trimmed.eq_ignore_ascii_case(ot.trim()));
-                    if mirrors_old && trimmed != next_alias {
-                        next_alias
-                    } else {
-                        a
-                    }
-                });
+                let updated_alias: Option<&str> = match mode {
+                    AliasRewriteMode::ForceCanonicalTitle => Some(next_alias),
+                    AliasRewriteMode::PreserveCustomProseAliases => alias.map(|a| {
+                        let trimmed = a.trim();
+                        let mirrors_old = trimmed.eq_ignore_ascii_case(old_base)
+                            || old_title.is_some_and(|ot| trimmed.eq_ignore_ascii_case(ot.trim()));
+                        if mirrors_old && trimmed != next_alias {
+                            next_alias
+                        } else {
+                            a
+                        }
+                    }),
+                };
+                let target_changed = target_no_ext != new_no_ext;
                 let alias_changed = updated_alias != alias;
-                if !path_changed && !alias_changed {
+                if !target_changed && !alias_changed {
                     return full.to_string();
                 }
                 count += 1;
@@ -522,5 +651,25 @@ mod tests {
         assert_eq!(n, 2);
         assert!(board_out.contains("[[Inbox/Rory cookie recipe biscoff|Rory cookie recipe biscoff]]"));
         assert!(board_out.contains("[[Inbox/Rory cookie recipe biscoff|custom label]]"));
+
+        // ForceCanonicalTitle unconditionally updates stale/drifted board aliases and bare links.
+        let (forced, fn_count) = rewrite_wikilinks_with_mode(
+            "- [ ] [[Inbox/Watch|watch more https://www.youtube.com/@lofi.cinema/videos]]\n- [ ] [[Inbox/Watch]]\n",
+            "Inbox/Watch.md",
+            "Inbox/Watch.md",
+            Some("Watch"),
+            Some("watch more youtube loficinemavideos"),
+            AliasRewriteMode::ForceCanonicalTitle,
+        );
+        assert_eq!(fn_count, 2);
+        assert!(forced.contains("[[Inbox/Watch|watch more youtube loficinemavideos]]"));
+        assert!(!forced.contains("https://www.youtube.com"));
+
+        // Inline #tag at start of line is not misparsed as an H1 heading/title.
+        let tagged = parse_markdown("Inbox/Tag Note.md", "---\ntype: note\n---\n#todo\n\nBody text\n");
+        assert_eq!(tagged.title, "Tag Note");
+        assert_eq!(tagged.title_source, NoteTitleSource::FilenameStem);
+        assert!(tagged.headings.is_empty());
+        assert!(tagged.tags.contains(&"todo".to_string()));
     }
 }

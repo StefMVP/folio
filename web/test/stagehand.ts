@@ -328,9 +328,32 @@ async function desktop() {
       ta.blur();
     });
     const renamedUrl = await waitFor(page, `location.pathname.endsWith("/Inbox/Write%20full%20e2e%20tests.md")`);
-    const renamedBoard = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.title === "Write full e2e tests" && c.target === "Inbox/Write full e2e tests"));
+    const renamedBoard = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.title === "Write full e2e tests" && c.target === "Inbox/Write full e2e tests" && c.title_source?.state === "note_synced"));
     check(renamedUrl && renamedBoard, "editing a note H1 renames the note URL and syncs the Kanban card title");
     await open(page, "/todo", ".board .card");
+    // URL task creation + H1 edit without a blank line before body: never chops to "videos" and never duplicates <h1>.
+    await clickSel(page, '[data-act=addtask][data-lane="0"]');
+    await page.type("watch more https://www.youtube.com/@lofi.cinema/videos");
+    await page.keyPress("Enter");
+    const urlOpened = await waitFor(page, `location.pathname.startsWith("/note/Inbox/") && !!document.querySelector(".doc .md h1")`);
+    const urlBoardBefore = await get("/api/board");
+    const urlCardBefore = urlBoardBefore.lanes[0].cards[0];
+    check(urlOpened && urlCardBefore.title !== "videos" && urlCardBefore.title_source?.state === "note_synced", `URL TODO card never truncates to "videos" (got ${JSON.stringify(urlCardBefore?.title)})`);
+    await clickSel(page, ".doc .md .blk");
+    await waitFor(page, `!!document.querySelector(".doc .md.editing textarea")`);
+    await page.evaluate(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>(".doc .md.editing textarea")!;
+      ta.value = "# watch more youtube loficinemavideos\nhttps://www.youtube.com/@lofi.cinema/videos";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      ta.blur();
+    });
+    const urlRenamed = await waitFor(page, `location.pathname.endsWith("/Inbox/watch%20more%20youtube%20loficinemavideos.md")`);
+    const h1Count = await page.evaluate(() => document.querySelectorAll(".doc h1").length);
+    const urlBoardAfter = await until(async () => (await get("/api/board")).lanes[0].cards.some((c: any) => c.title === "watch more youtube loficinemavideos" && c.title_source?.state === "note_synced"));
+    check(urlRenamed && h1Count === 1 && urlBoardAfter, `editing URL note H1 without blank line renders 1 <h1> (got ${h1Count}) and syncs Kanban card`);
+    await open(page, "/todo", ".board .card");
+    const urlCardDom = await page.evaluate(() => [...document.querySelectorAll('.col[data-col="0"] .card .tt')].map((e) => e.textContent?.trim()));
+    check(urlCardDom.includes("watch more youtube loficinemavideos") && !urlCardDom.includes("videos"), `Kanban DOM shows synced note title (${JSON.stringify(urlCardDom)})`);
     const cardTarget = await page.evaluate(() => {
       const c = [...document.querySelectorAll('.col[data-col="1"] .card')].find((e) => e.textContent?.includes("Write full e2e tests"));
       return c?.getAttribute("data-open") ?? null;

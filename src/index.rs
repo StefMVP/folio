@@ -1,4 +1,4 @@
-use crate::vault::{parse_markdown, sha256_str, Heading};
+use crate::vault::{parse_markdown, sha256_str, Heading, NoteTitleSource};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -10,6 +10,7 @@ use walkdir::WalkDir;
 pub struct NoteMeta {
     pub path: String,
     pub title: String,
+    pub title_source: NoteTitleSource,
     pub folder: String,
     pub frontmatter: BTreeMap<String, serde_json::Value>,
     pub tags: Vec<String>,
@@ -98,6 +99,7 @@ impl VaultIndex {
                 notes.push(NoteMeta {
                     path: rel.clone(),
                     title,
+                    title_source: NoteTitleSource::FilenameStem,
                     folder,
                     frontmatter: BTreeMap::new(),
                     tags: vec![],
@@ -143,6 +145,7 @@ impl VaultIndex {
             notes.push(NoteMeta {
                 path: rel.clone(),
                 title: parsed.title,
+                title_source: parsed.title_source,
                 folder,
                 frontmatter: parsed.frontmatter,
                 tags: parsed.tags,

@@ -8,7 +8,23 @@ type Note = {
   outgoing_links: string[];
   excerpt: string; mtime: number; sha256: string; is_base: boolean; is_board: boolean;
 };
-type Card = { id: string; raw: string; title: string; target: string | null; checked: boolean };
+type CardKind =
+  | { kind: "note_link"; target: string; alias: string | null }
+  | { kind: "plain_text" };
+type CardTitleSource =
+  | { state: "note_synced"; note_path: string }
+  | { state: "note_drifted"; note_path: string }
+  | { state: "unresolved_link" }
+  | { state: "plain_text" };
+type Card = {
+  id: string;
+  raw: string;
+  title: string;
+  target: string | null;
+  checked: boolean;
+  kind: CardKind;
+  title_source: CardTitleSource;
+};
 type Lane = { name: string; cards: Card[] };
 type Lint = { id: string; kind: string; severity: string; title: string; detail: string; path: string; fixable: boolean; action: string };
 type Mod = { id: string; label: string; placement: string[] };
@@ -535,9 +551,21 @@ function splitDocBody(content: string) {
   return { fmEnd, leadN, prefix: content.slice(0, fmEnd + leadN), body };
 }
 
+const wikilinkAlias = (t: string) => t.trim().replace(/[|[\]]/g, "-").replace(/[\r\n]+/g, " ").trim();
+
+type RenameOutcome =
+  | { status: "unchanged" }
+  | { status: "renamed"; from: string; to: string }
+  | { status: "blocked_collision"; desired_path: string }
+  | { status: "blocked_protected" }
+  | { status: "blocked_invalid_filename" };
+
 type PutNoteResp = {
   path: string;
+  title?: string;
   renamed_from?: string | null;
+  rename?: RenameOutcome;
+  board_synced?: boolean;
   sha256: string;
   merged: boolean;
   content?: string | null;
@@ -638,17 +666,34 @@ function saveNote(path: string, content: string, baseContent: string, mdEl?: HTM
       });
       const nextPath = r.path || activePath;
       const nextContent = r.content ?? sendContent;
+      const prevMeta = S.byPath.get(activePath);
+      const nextTitle = r.title ?? prevMeta?.title;
+      const titleChanged = !!(nextTitle && prevMeta && nextTitle !== prevMeta.title);
       if (nextPath !== activePath) {
         renamedTo.delete(nextPath);
         renamedTo.set(activePath, nextPath);
         S.docs.delete(activePath);
         S.docs.set(nextPath, { content: nextContent, sha: r.sha256 });
+        if (prevMeta) {
+          const updatedMeta: Note = {
+            ...prevMeta,
+            path: nextPath,
+            title: nextTitle ?? stem(nextPath),
+            sha256: r.sha256,
+          };
+          S.byPath.delete(activePath);
+          S.byPath.set(nextPath, updatedMeta);
+          S.notes = S.notes.map((n) => (n.path === activePath ? updatedMeta : n));
+        }
         if (mdEl && mdEl.dataset.doc === activePath) mdEl.dataset.doc = nextPath;
         const liveMd = $<HTMLElement>(`.md[data-doc="${CSS.escape(activePath)}"]`);
         if (liveMd) liveMd.dataset.doc = nextPath;
         if (S.view === "editor" && S.path === activePath) {
           S.path = nextPath;
           history.replaceState(null, "", "/note/" + encodePath(nextPath) + location.search);
+          const crumb = $("#top .crumb b");
+          if (crumb && nextTitle) crumb.textContent = nextTitle;
+          document.title = titleFor();
         }
         if (S.sel === activePath) {
           S.sel = nextPath;
@@ -660,6 +705,19 @@ function saveNote(path: string, content: string, baseContent: string, mdEl?: HTM
       }
       d.sha = r.sha256;
       d.content = nextContent;
+      if (titleChanged || r.board_synced) {
+        if (prevMeta) {
+          const updatedMeta: Note = { ...prevMeta, title: nextTitle ?? prevMeta.title, sha256: r.sha256 };
+          S.byPath.set(activePath, updatedMeta);
+          S.notes = S.notes.map((n) => (n.path === activePath ? updatedMeta : n));
+        }
+        if (S.view === "editor" && S.path === activePath) {
+          const crumb = $("#top .crumb b");
+          if (crumb && nextTitle) crumb.textContent = nextTitle;
+          document.title = titleFor();
+        }
+        void refreshAll();
+      }
       if (r.merged) { await loadDoc(activePath, true); rerenderDoc(activePath); toast("Merged with a newer version"); }
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) { toast("Conflict. Loaded the newer version.", { err: true }); await loadDoc(activePath, true); rerenderDoc(activePath); }
@@ -908,7 +966,7 @@ async function fileTo(n: Note, folder: string) {
 }
 async function addToTodo(n: Note, fromInbox: boolean) {
   const lane = firstLane();
-  const raw = `[[${n.path.replace(/\.md$/, "")}|${n.title}]]`;
+  const raw = `[[${n.path.replace(/\.md$/, "")}|${wikilinkAlias(n.title)}]]`;
   try {
     const r = await api<{ lanes: Lane[] }>("/board/add", { method: "POST", body: { lane, title: raw, create_note: false } });
     S.board = r.lanes;
@@ -935,11 +993,33 @@ function refreshAfterLocalChange() {
 /* ---------- views: kanban ---------- */
 const DUE = /(?:📅|@\{|due::?)\s*(\d{4}-\d{2}-\d{2})\}?/;
 function cardBits(c: Card) {
-  let t = c.title;
-  const due = DUE.exec(c.raw)?.[1];
-  const tags = [...c.raw.matchAll(/(?:^|\s)#([A-Za-z][\w/-]*)/g)].map((m) => m[1]);
-  t = t.replace(DUE, "").replace(/(?:^|\s)#[A-Za-z][\w/-]*/g, "").replace(/\s+/g, " ").trim() || c.title;
-  if (!tags.length && c.target) { const n = S.byPath.get(resolveLink(c.target) ?? ""); const tg = n?.tags.find((x) => x !== "todo"); if (tg) tags.push(tg); }
+  const rawOutsideLink = c.kind.kind === "note_link" ? c.raw.replace(/\[\[[^\]]*\]\]/, " ") : c.raw;
+  const due = DUE.exec(rawOutsideLink)?.[1];
+  const tags = [...rawOutsideLink.matchAll(/(?:^|\s)#([A-Za-z][\w/-]*)/g)].map((m) => m[1]);
+  let t: string;
+  let linkedNote: Note | undefined;
+  switch (c.title_source.state) {
+    case "note_synced":
+    case "note_drifted":
+      linkedNote = S.byPath.get(c.title_source.note_path);
+      // Single source of truth: always show the linked note's canonical title verbatim.
+      t = linkedNote?.title ?? c.title;
+      break;
+    case "unresolved_link":
+      t = c.title;
+      break;
+    case "plain_text":
+      t = c.title.replace(DUE, "").replace(/(?:^|\s)#[A-Za-z][\w/-]*/g, "").replace(/\s+/g, " ").trim() || c.title;
+      break;
+    default: {
+      const _exhaustive: never = c.title_source;
+      return _exhaustive;
+    }
+  }
+  if (!tags.length && linkedNote) {
+    const tg = linkedNote.tags.find((x) => x !== "todo");
+    if (tg) tags.push(tg);
+  }
   let dueTxt = "";
   if (due) {
     const d = new Date(due + "T00:00:00"), today = new Date(); today.setHours(0, 0, 0, 0);
@@ -1104,7 +1184,7 @@ async function noteAction(act: string) {
   const n = S.byPath.get(S.path);
   const path = S.path;
   if (act === "todo" && n) addToTodo(n, false);
-  if (act === "wikilink") copy(`[[${path.replace(/\.md$/, "")}${n ? "|" + n.title : ""}]]`, "Copied wikilink");
+  if (act === "wikilink") copy(`[[${path.replace(/\.md$/, "")}${n ? "|" + wikilinkAlias(n.title) : ""}]]`, "Copied wikilink");
   if (act === "outline") { S.outline = !S.outline; render(); }
   if (act === "trash") {
     try { await api("/notes/" + encodePath(path), { method: "DELETE" }); dropNote(path); toast("Moved to trash"); go("/inbox"); }

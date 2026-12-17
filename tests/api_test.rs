@@ -1543,7 +1543,8 @@ async fn external_h1_edit_syncs_board_title_and_protected_or_colliding_notes_sta
     let state = AppState::new(cfg);
     let app = build_router(state.clone());
 
-    // 0. Custom alias on a board card whose note H1 matches its filename stem is preserved.
+    // 0. A board card whose disk alias differs from its target note title still displays the live note title
+    //    and reports explicit drift state in both /api/board and /api/lints.
     let todo_path = v.join("TODO.md");
     let orig_todo = fs::read_to_string(&todo_path).unwrap();
     fs::write(
@@ -1555,7 +1556,8 @@ async fn external_h1_edit_syncs_board_title_and_protected_or_colliding_notes_sta
     )
     .unwrap();
 
-    // 1. External edit of H1 on disk (without touching TODO.md) still shows live title on /api/board.
+    // 1. External edit of H1 on disk (without touching TODO.md) still shows live title on /api/board
+    //    and marks title_source as explicit note_drifted until synced.
     fs::write(
         v.join("Inbox/Task One.md"),
         "---\ntype: task\ntags:\n  - tools\n---\n# Task One Revised\n\nCheck [[Alpha]].\n",
@@ -1569,13 +1571,29 @@ async fn external_h1_edit_syncs_board_title_and_protected_or_colliding_notes_sta
         .find(|c| c["target"] == "Inbox/Task One")
         .expect("Task One card");
     assert_eq!(card["title"], "Task One Revised");
-    let custom_card = cards
+    assert_eq!(card["title_source"]["state"], "note_drifted");
+    assert_eq!(card["title_source"]["note_path"], "Inbox/Task One.md");
+
+    let drifted_alpha = cards
         .iter()
         .find(|c| c["target"] == "Reference/Alpha")
-        .expect("Alpha custom alias card");
-    assert_eq!(custom_card["title"], "Alpha kickoff");
+        .expect("Alpha board card");
+    assert_eq!(drifted_alpha["title"], "Alpha");
+    assert_eq!(drifted_alpha["title_source"]["state"], "note_drifted");
+    assert_eq!(drifted_alpha["title_source"]["note_path"], "Reference/Alpha.md");
 
-    // 2. Pinned note PROMPTS.md never auto-renames when its H1 changes.
+    let lints = json_body(get(&app, "/api/lints", &[]).await).await;
+    let drift_ids: Vec<&str> = lints["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["kind"] == "board-title-drift")
+        .filter_map(|l| l["id"].as_str())
+        .collect();
+    assert!(drift_ids.contains(&"board:drift:Inbox/Task One.md"));
+    assert!(drift_ids.contains(&"board:drift:Reference/Alpha.md"));
+
+    // 2. Pinned note PROMPTS.md never auto-renames when its H1 changes and reports blocked_protected.
     let prompts_put = app
         .clone()
         .oneshot(
@@ -1595,10 +1613,12 @@ async fn external_h1_edit_syncs_board_title_and_protected_or_colliding_notes_sta
     assert_eq!(prompts_put.status(), StatusCode::OK);
     let prompts_saved = json_body(prompts_put).await;
     assert_eq!(prompts_saved["path"], "PROMPTS.md");
+    assert_eq!(prompts_saved["rename"]["status"], "blocked_protected");
     assert!(v.join("PROMPTS.md").exists());
     assert!(!v.join("Renamed Prompts.md").exists());
 
-    // 3. Collision with an existing note does not overwrite it, but still syncs the board alias.
+    // 3. Collision with an existing note does not overwrite it, reports blocked_collision,
+    //    and still syncs the board alias.
     let collide_put = app
         .clone()
         .oneshot(
@@ -1618,6 +1638,208 @@ async fn external_h1_edit_syncs_board_title_and_protected_or_colliding_notes_sta
     assert_eq!(collide_put.status(), StatusCode::OK);
     let collide_saved = json_body(collide_put).await;
     assert_eq!(collide_saved["path"], "Inbox/Task One.md");
+    assert_eq!(collide_saved["rename"]["status"], "blocked_collision");
+    assert_eq!(collide_saved["rename"]["desired_path"], "Inbox/Taken.md");
+    assert_eq!(collide_saved["board_synced"], true);
     assert!(fs::read_to_string(v.join("Inbox/Taken.md")).unwrap().contains("Existing note."));
     assert!(fs::read_to_string(v.join("TODO.md")).unwrap().contains("[[Inbox/Task One|Taken]]"));
+}
+
+#[tokio::test]
+async fn board_card_with_url_and_h1_rename_stays_100_percent_in_sync() {
+    let (dir, state) = setup_vault();
+    let app = build_router(state);
+
+    // 1. Add a TODO containing text + URL (the exact pattern that produced "videos").
+    let add = app
+        .clone()
+        .oneshot(
+            Request::post("/api/board/add")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"lane":"Backlog","title":"watch more https://www.youtube.com/@lofi.cinema/videos","create_note":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add.status(), StatusCode::OK);
+    let added = json_body(add).await;
+    let created_path = added["path"].as_str().unwrap().to_string();
+
+    let note = json_body(
+        get(&app, &format!("/api/notes/{}", created_path.replace(' ', "%20")), &[]).await,
+    )
+    .await;
+    let note_title = note["meta"]["title"].as_str().unwrap().to_string();
+    let orig_content = note["content"].as_str().unwrap().to_string();
+    let orig_sha = note["sha256"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        note["meta"]["frontmatter"]["source_url"],
+        "https://www.youtube.com/@lofi.cinema/videos"
+    );
+    assert!(
+        orig_content.contains("https://www.youtube.com/@lofi.cinema/videos"),
+        "URL must remain preserved in note: {orig_content}"
+    );
+
+    let board_initial = json_body(get(&app, "/api/board", &[]).await).await;
+    let card0 = &board_initial["lanes"][0]["cards"][0];
+    assert_ne!(card0["title"], "videos", "board card must never chop URL alias at '/'");
+    assert_eq!(
+        card0["title"], note_title,
+        "board card title and note title must be the exact same field at creation"
+    );
+    let expected_target = created_path.strip_suffix(".md").unwrap();
+    let todo_initial = fs::read_to_string(dir.path().join("TODO.md")).unwrap();
+    assert!(
+        todo_initial.contains(&format!("[[{expected_target}|{note_title}]]")),
+        "TODO.md must start 100% in sync at creation: {todo_initial}"
+    );
+
+    // 2. Rename H1 to "watch more youtube loficinemavideos".
+    let edited = orig_content.replace(
+        &format!("# {note_title}"),
+        "# watch more youtube loficinemavideos",
+    );
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::put(format!("/api/notes/{}", created_path.replace(' ', "%20")))
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": edited,
+                        "base_sha256": orig_sha,
+                        "base_content": orig_content,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let saved = json_body(put_resp).await;
+    assert_eq!(saved["path"], "Inbox/watch more youtube loficinemavideos.md");
+    assert!(
+        fs::read_to_string(dir.path().join("Inbox/watch more youtube loficinemavideos.md"))
+            .unwrap()
+            .contains("description: \"watch more youtube loficinemavideos\"")
+    );
+    let todo_after = fs::read_to_string(dir.path().join("TODO.md")).unwrap();
+    assert!(
+        todo_after.contains("[[Inbox/watch more youtube loficinemavideos|watch more youtube loficinemavideos]]"),
+        "TODO.md must sync both target and alias on H1 edit: {todo_after}"
+    );
+    let board_after = json_body(get(&app, "/api/board", &[]).await).await;
+    assert_eq!(
+        board_after["lanes"][0]["cards"][0]["title"],
+        "watch more youtube loficinemavideos"
+    );
+}
+
+#[tokio::test]
+async fn stale_board_alias_with_slashes_always_resolves_to_note_title_and_heals_on_save() {
+    let (dir, state) = setup_vault();
+    let v = dir.path();
+    fs::write(
+        v.join("Inbox/watch more youtube loficinemavideos.md"),
+        "---\ntype: task\nstatus: open\ntags:\n  - todo\ndescription: \"watch more https://www.youtube.com/@lofi.cinema/videos\"\nsource_url: https://www.youtube.com/@lofi.cinema/videos\n---\n\n# watch more youtube loficinemavideos\n\nhttps://www.youtube.com/@lofi.cinema/videos\n",
+    )
+    .unwrap();
+    fs::write(
+        v.join("TODO.md"),
+        "---\nkanban-plugin: board\n---\n\n## Backlog\n\n- [ ] [[Inbox/watch more youtube loficinemavideos|watch more https://www.youtube.com/@lofi.cinema/videos]]\n\n## TODO\n\n## Done\n\n## File to note\n",
+    )
+    .unwrap();
+    state.refresh("seed-drifted").await;
+    let app = build_router(state);
+
+    // 1. Even with a drifted URL alias on disk, /api/board ALWAYS shows the note's live title.
+    let board = json_body(get(&app, "/api/board", &[]).await).await;
+    let card = &board["lanes"][0]["cards"][0];
+    assert_eq!(card["title"], "watch more youtube loficinemavideos");
+    assert_eq!(card["target"], "Inbox/watch more youtube loficinemavideos");
+    assert_eq!(card["title_source"]["state"], "note_drifted");
+    assert_eq!(
+        card["title_source"]["note_path"],
+        "Inbox/watch more youtube loficinemavideos.md"
+    );
+
+    // 2. Saving the note (even without changing H1) heals the drifted alias on TODO.md.
+    let note = json_body(
+        get(&app, "/api/notes/Inbox/watch%20more%20youtube%20loficinemavideos.md", &[]).await,
+    )
+    .await;
+    let content = note["content"].as_str().unwrap();
+    let updated = format!("{content}\nGreat ambient mixes.\n");
+    let put = app
+        .clone()
+        .oneshot(
+            Request::put("/api/notes/Inbox/watch%20more%20youtube%20loficinemavideos.md")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": updated,
+                        "base_sha256": note["sha256"],
+                        "base_content": content,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put.status(), StatusCode::OK);
+    let todo_disk = fs::read_to_string(v.join("TODO.md")).unwrap();
+    assert!(
+        todo_disk.contains("[[Inbox/watch more youtube loficinemavideos|watch more youtube loficinemavideos]]"),
+        "saving note must heal stale board card alias: {todo_disk}"
+    );
+    let board_healed = json_body(get(&app, "/api/board", &[]).await).await;
+    assert_eq!(board_healed["lanes"][0]["cards"][0]["title_source"]["state"], "note_synced");
+}
+
+#[tokio::test]
+async fn h1_with_slash_keeps_full_title_on_board_without_chopping() {
+    let (dir, state) = setup_vault();
+    let app = build_router(state);
+
+    let note = json_body(get(&app, "/api/notes/Inbox/Task%20One.md", &[]).await).await;
+    let orig = note["content"].as_str().unwrap();
+    let edited = orig.replace("# Task One", "# Review A/B test");
+    let put = app
+        .clone()
+        .oneshot(
+            Request::put("/api/notes/Inbox/Task%20One.md")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "content": edited,
+                        "base_sha256": note["sha256"],
+                        "base_content": orig,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put.status(), StatusCode::OK);
+    let saved = json_body(put).await;
+    assert_eq!(saved["path"], "Inbox/Review A-B test.md");
+
+    let todo_disk = fs::read_to_string(dir.path().join("TODO.md")).unwrap();
+    assert!(
+        todo_disk.contains("[[Inbox/Review A-B test|Review A/B test]]"),
+        "board wikilink must preserve full H1 title with slash: {todo_disk}"
+    );
+    let board = json_body(get(&app, "/api/board", &[]).await).await;
+    assert_eq!(board["lanes"][0]["cards"][0]["title"], "Review A/B test");
 }

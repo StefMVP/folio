@@ -38,6 +38,25 @@ export function parseDoc(content: string): Doc {
     let e = end;
     while (e > start && /\s/.test(content[e - 1])) e--;
     const src = content.slice(start, e);
+    // Keep a leading ATX H1 as its own block even when body lines follow without a blank line,
+    // so the renderer never emits a duplicate <h1> above the editor document.
+    if (blocks.length === 0) {
+      const nl = src.indexOf("\n");
+      if (nl > 0 && /^#\s+\S/.test(src.slice(0, nl))) {
+        let h1End = start + nl;
+        while (h1End > start && /\s/.test(content[h1End - 1])) h1End--;
+        blocks.push({ start, end: h1End, src: content.slice(start, h1End), emb: false });
+        let restStart = start + nl + 1;
+        while (restStart < e && (content[restStart] === "\n" || content[restStart] === "\r")) restStart++;
+        if (restStart < e) {
+          const restSrc = content.slice(restStart, e);
+          const restLines = restSrc.split("\n");
+          blocks.push({ start: restStart, end: e, src: restSrc, emb: restLines.every((l) => EMBED_LINE.test(l)) });
+        }
+        start = -1;
+        return;
+      }
+    }
     const lines = src.split("\n");
     blocks.push({ start, end: e, src, emb: lines.every((l) => EMBED_LINE.test(l)) });
     start = -1;
