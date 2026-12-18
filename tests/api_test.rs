@@ -796,8 +796,48 @@ async fn board_add_and_empty_capture_do_not_duplicate_title_in_body() {
 
     let note = json_body(get(&app, &format!("/api/notes/{}", path.replace(' ', "%20")), &[]).await).await;
     let content = note["content"].as_str().unwrap();
+    assert_eq!(added["content"].as_str(), Some(content));
+    assert_eq!(added["note_sha256"].as_str(), note["sha256"].as_str());
     let body_after_fm = content.split_once("\n---\n").map(|(_, b)| b.trim()).unwrap_or("");
     assert_eq!(body_after_fm, "# Buy milk", "title must not be duplicated in the note body");
+
+    // Plain-text card promoted to a note also returns its note content and sha256
+    let plain_add = app
+        .clone()
+        .oneshot(
+            Request::post("/api/board/add")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"lane":"TODO","title":"Plain card","create_note":false}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain_add.status(), StatusCode::OK);
+    let plain_json = json_body(plain_add).await;
+    assert!(plain_json["path"].is_null());
+    assert!(plain_json["content"].is_null());
+    assert!(plain_json["note_sha256"].is_null());
+
+    let promoted = app
+        .clone()
+        .oneshot(
+            Request::post("/api/board/promote")
+                .header("X-Folio", "1")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"lane":"TODO","card_index":0}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(promoted.status(), StatusCode::OK);
+    let promoted_json = json_body(promoted).await;
+    let promoted_path = promoted_json["path"].as_str().unwrap();
+    let promoted_note =
+        json_body(get(&app, &format!("/api/notes/{}", promoted_path.replace(' ', "%20")), &[]).await)
+            .await;
+    assert_eq!(promoted_json["content"].as_str(), promoted_note["content"].as_str());
+    assert_eq!(promoted_json["note_sha256"].as_str(), promoted_note["sha256"].as_str());
 
     // Capture with explicit body keeps the body
     let r = app

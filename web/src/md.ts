@@ -4,6 +4,45 @@
 
 export type Block = { start: number; end: number; src: string; emb: boolean };
 export type Doc = { fmEnd: number; blocks: Block[] };
+export type EditPlacement =
+  | { kind: "start" }
+  | { kind: "end" }
+  | { kind: "block"; index: number }
+  | { kind: "new_paragraph" };
+
+export function splitDocBody(content: string) {
+  const fmEnd = frontmatterEnd(content);
+  const body = content.slice(fmEnd).replace(/^\n+/, "");
+  const leadN = content.slice(fmEnd).length - body.length;
+  return { fmEnd, leadN, prefix: content.slice(0, fmEnd + leadN), body };
+}
+
+/** Initial textarea content and caret offset for entering whole-document edit mode. */
+export function resolveEditBuffer(
+  content: string,
+  placement: EditPlacement,
+): { value: string; caret: number } {
+  const { fmEnd, leadN, body: bodySrc } = splitDocBody(content);
+  switch (placement.kind) {
+    case "start":
+      return { value: bodySrc, caret: 0 };
+    case "end":
+      return { value: bodySrc, caret: bodySrc.length };
+    case "block": {
+      const b = parseDoc(content).blocks[placement.index];
+      const caret = b ? Math.max(0, Math.min(bodySrc.length, b.end - fmEnd - leadN)) : bodySrc.length;
+      return { value: bodySrc, caret };
+    }
+    case "new_paragraph": {
+      const value = bodySrc.trim() ? bodySrc.replace(/(?:\r?\n)*$/, "\n\n") : bodySrc;
+      return { value, caret: value.length };
+    }
+    default: {
+      const _exhaustive: never = placement;
+      return _exhaustive;
+    }
+  }
+}
 
 export interface Ctx {
   resolve(target: string): string | null; // wikilink target -> vault path or null

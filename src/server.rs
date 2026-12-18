@@ -1219,10 +1219,12 @@ fn default_true() -> bool {
 async fn board_add(State(state): State<AppState>, Json(req): Json<BoardAddReq>) -> Response {
     let raw_in = req.title.trim();
     let mut created_path: Option<String> = None;
+    let mut created_content: Option<String> = None;
     let card_raw = if req.create_note && !raw_in.starts_with("[[") {
         match write_inbox_note(&state, raw_in, "", true, &[], None) {
-            Ok((rel, canonical_title, _)) => {
+            Ok((rel, canonical_title, content)) => {
                 created_path = Some(rel.clone());
+                created_content = Some(content);
                 canonical_card_wikilink(&rel, &canonical_title)
             }
             Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
@@ -1244,10 +1246,13 @@ async fn board_add(State(state): State<AppState>, Json(req): Json<BoardAddReq>) 
         let idx = state.index.read().await;
         board.resolve_cards(&idx);
     }
+    let note_sha256 = created_content.as_deref().map(sha256_str);
     Json(serde_json::json!({
         "lanes": board.lanes,
         "sha256": sha256_str(&serialized),
         "path": created_path,
+        "content": created_content,
+        "note_sha256": note_sha256,
     }))
     .into_response()
 }
@@ -1277,10 +1282,11 @@ async fn board_promote(
         Some(c) => c.raw.clone(),
         None => return (StatusCode::BAD_REQUEST, "card not found").into_response(),
     };
-    let (rel, canonical_title, _) = match write_inbox_note(&state, &raw_in, "", true, &[], None) {
-        Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    };
+    let (rel, canonical_title, note_content) =
+        match write_inbox_note(&state, &raw_in, "", true, &[], None) {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        };
     let card_raw = canonical_card_wikilink(&rel, &canonical_title);
     if let Err(e) = board.replace_card_raw(&req.lane, req.card_index, card_raw) {
         return (StatusCode::BAD_REQUEST, e).into_response();
@@ -1294,10 +1300,13 @@ async fn board_promote(
         let idx = state.index.read().await;
         board.resolve_cards(&idx);
     }
+    let note_sha256 = sha256_str(&note_content);
     Json(serde_json::json!({
         "lanes": board.lanes,
         "sha256": sha256_str(&serialized),
         "path": rel,
+        "content": note_content,
+        "note_sha256": note_sha256,
     }))
     .into_response()
 }

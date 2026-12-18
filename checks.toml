@@ -18,7 +18,7 @@ cost_hint_s = 15
 [check.web-check]
 tier = "land"
 cwd = "web"
-inputs = ["web/package.json", "web/tsconfig.json", "web/build.ts", "web/src/**"]
-run = "flock .build.lock sh -c 'bun install && bun run check && bun run build'"
+inputs = ["web/package.json", "web/tsconfig.json", "web/build.ts", "web/src/**", "web/test/*.test.ts"]
+run = "flock .build.lock sh -c 'bun install && bun test && bun run check && bun run build'"
 abort_on_fast_fail = true
 cost_hint_s = 4

@@ -1,5 +1,5 @@
 import "./style.css";
-import { encodePath, esc, hl, isImg, isVid, parseDoc, renderBlock, renderEmbeds, resetTaskSeq, toggleTask, type Ctx } from "./md";
+import { encodePath, esc, hl, isImg, isVid, parseDoc, renderBlock, renderEmbeds, resetTaskSeq, resolveEditBuffer, splitDocBody, toggleTask, type Ctx, type EditPlacement } from "./md";
 
 /* ---------- types ---------- */
 type Note = {
@@ -354,10 +354,12 @@ function go(url: string, replace = false) {
   history[replace ? "replaceState" : "pushState"](null, "", url);
   route();
 }
-function openPath(path: string) {
-  if (path === S.cfg.board_path) return go("/todo");
-  if (path.endsWith(".base")) return go("/base/" + encodePath(path));
-  go("/note/" + encodePath(path));
+let pendingEdit: { path: string; placement: EditPlacement } | null = null;
+function openPath(path: string, opts: { edit?: EditPlacement } = {}) {
+  if (path === S.cfg.board_path) { pendingEdit = null; return go("/todo"); }
+  if (path.endsWith(".base")) { pendingEdit = null; return go("/base/" + encodePath(path)); }
+  pendingEdit = opts.edit ? { path, placement: opts.edit } : null;
+  go("/note/" + encodePath(path) + (opts.edit ? "?edit=1" : ""));
 }
 /** Update one query key in place (dialogs, edit mode, selection) without a new history entry. */
 function setQ(k: string, v: string | null) {
@@ -367,6 +369,7 @@ function setQ(k: string, v: string | null) {
 }
 function route() {
   const r = parseRoute();
+  if (pendingEdit && (r.view !== "editor" || r.path !== pendingEdit.path)) pendingEdit = null;
   const changed = r.view !== S.view || r.path !== S.path || !$("#view")!.childElementCount;
   S.view = r.view; S.path = r.path;
   if (r.view === "inbox" && r.q.get("sel")) S.sel = r.q.get("sel");
@@ -544,13 +547,6 @@ function metaHtml(n: Note | undefined, withSource: boolean) {
 
 const fit = (ta: HTMLTextAreaElement) => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
 
-function splitDocBody(content: string) {
-  const fmEnd = parseDoc(content).fmEnd;
-  const body = content.slice(fmEnd).replace(/^\n+/, "");
-  const leadN = content.slice(fmEnd).length - body.length;
-  return { fmEnd, leadN, prefix: content.slice(0, fmEnd + leadN), body };
-}
-
 const wikilinkAlias = (t: string) => t.trim().replace(/[|[\]]/g, "-").replace(/[\r\n]+/g, " ").trim();
 
 type RenameOutcome =
@@ -572,27 +568,23 @@ type PutNoteResp = {
 };
 
 let flushEdit: (() => void) | null = null;
-function startEdit(el: HTMLElement | null, atStart = false) {
+function startEdit(el: HTMLElement | null, placement?: EditPlacement) {
   const mdEl = el?.classList.contains("md") ? el : el?.closest<HTMLElement>(".md");
   if (!mdEl || mdEl.classList.contains("editing")) return;
   const initialPath = mdEl.dataset.doc;
   const d = initialPath ? S.docs.get(initialPath) : null;
   if (!initialPath || !d) return;
-  const parsed = parseDoc(d.content);
-  const { fmEnd, leadN, body: bodySrc } = splitDocBody(d.content);
-  let caret = atStart ? 0 : bodySrc.length;
-  if (el && el.dataset.b !== undefined) {
-    const b = parsed.blocks[+el.dataset.b];
-    if (b) caret = Math.max(0, Math.min(bodySrc.length, b.end - fmEnd - leadN));
-  }
+  const resolvedPlacement: EditPlacement =
+    placement ?? (el && el.dataset.b !== undefined ? { kind: "block", index: +el.dataset.b } : { kind: "end" });
+  const { value: initialBody, caret } = resolveEditBuffer(d.content, resolvedPlacement);
   const scrollHost = mdEl.closest<HTMLElement>(".doc, .pane-body, .paper-wrap") ?? document.documentElement;
   const scrollTop = scrollHost.scrollTop;
   let ta!: HTMLTextAreaElement;
   mdEl.classList.add("editing");
   mdEl.innerHTML = `<div class="ed doc-ed"><pre aria-hidden="true"></pre><textarea spellcheck="false" rows="4" aria-label="Markdown"></textarea><kbd class="esc">Esc</kbd></div>`;
   ta = $<HTMLTextAreaElement>("textarea", mdEl)!;
-  ta.value = bodySrc;
-  $("pre", mdEl)!.innerHTML = hl(bodySrc);
+  ta.value = initialBody;
+  $("pre", mdEl)!.innerHTML = hl(initialBody);
   fit(ta);
   scrollHost.scrollTop = scrollTop;
   ta.focus({ preventScroll: true });
@@ -784,12 +776,17 @@ async function ensureEditor() {
   if (!fresh) {
     await loadDoc(path, true);
     if (S.view !== "editor" || S.path !== path) return;
+    if ($(".doc .md.editing")) { S.dirty = true; return; }
     const art = $(".doc");
     if (art) art.innerHTML = docHtml(path, metaHtml(S.byPath.get(path), false));
   }
   if (new URLSearchParams(location.search).get("edit") === "1" && !$(".doc .md.editing")) {
-    const blk = $$(".doc .md .blk:not(.emb)").find((b) => !b.querySelector("h1")) ?? $<HTMLElement>(".doc .md");
-    requestAnimationFrame(() => startEdit(blk));
+    const pending = pendingEdit && pendingEdit.path === path ? pendingEdit.placement : null;
+    if (pending) pendingEdit = null;
+    const nonH1 = pending ? null : $$(".doc .md .blk:not(.emb)").find((b) => !b.querySelector("h1"));
+    const placement: EditPlacement =
+      pending ?? (nonH1?.dataset.b !== undefined ? { kind: "block", index: +nonH1.dataset.b } : { kind: "new_paragraph" });
+    startEdit($<HTMLElement>(".doc .md"), placement);
   }
 }
 
@@ -1061,23 +1058,31 @@ function startAdd(li: number) {
   render();
   $<HTMLInputElement>("#newtask")?.focus();
 }
+type BoardNoteResp = { lanes: Lane[]; path?: string | null; content?: string | null; note_sha256?: string | null };
+function openCreatedNote(r: BoardNoteResp): boolean {
+  if (!r.path) return false;
+  if (r.content != null && r.note_sha256) S.docs.set(r.path, { content: r.content, sha: r.note_sha256 });
+  void refreshAll();
+  openPath(r.path, { edit: { kind: "new_paragraph" } });
+  return true;
+}
+let addingCard = false;
 async function addCard(li: number, title: string) {
+  if (addingCard) return;
+  addingCard = true;
   const lane = laneNames()[li] ?? firstLane();
   try {
-    const r = await api<{ lanes: Lane[]; path?: string }>("/board/add", { method: "POST", body: { lane, title, create_note: true } });
+    const r = await api<BoardNoteResp>("/board/add", { method: "POST", body: { lane, title, create_note: true } });
     S.board = r.lanes;
     S.adding = null;
-    if (r.path) {
-      void refreshAll();
-      openPath(r.path);
-      return;
-    }
+    if (openCreatedNote(r)) return;
     if (S.view === "kanban") {
       render();
       const c = $(`.card[data-li="${li}"][data-ci="0"]`);
       c?.classList.add("new");
     }
   } catch (e) { toast("Could not add: " + (e as Error).message, { err: true }); }
+  finally { addingCard = false; }
 }
 async function moveCard(fromLi: number, ci: number, toLi: number, toIndex: number) {
   const lanes = S.board;
@@ -1106,13 +1111,9 @@ async function removeCard(li: number, ci: number) {
 async function promoteCard(li: number, ci: number) {
   const lane = S.board![li].name;
   try {
-    const r = await api<{ lanes: Lane[]; path?: string }>("/board/promote", { method: "POST", body: { lane, card_index: ci } });
+    const r = await api<BoardNoteResp>("/board/promote", { method: "POST", body: { lane, card_index: ci } });
     S.board = r.lanes;
-    if (r.path) {
-      void refreshAll();
-      openPath(r.path);
-      return;
-    }
+    if (openCreatedNote(r)) return;
     await refreshAll();
   } catch (e) { toast("Create note failed: " + (e as Error).message, { err: true }); }
 }
@@ -1954,7 +1955,15 @@ document.addEventListener("click", (e) => {
   const chk = tg.closest<HTMLElement>("[data-chk]");
   if (chk) return toggleCheck(chk);
   const editMd = tg.closest(DOC_CONTROLS + ",.ed") ? null : tg.closest<HTMLElement>(".md:not(.editing) .blk") ?? docArea(tg)?.querySelector<HTMLElement>(".md:not(.editing)");
-  if (editMd) return void (hasTextSelection() || startEdit(editMd, !editMd.dataset.b && e.clientY < editMd.getBoundingClientRect().top));
+  if (editMd) {
+    const placement: EditPlacement | undefined =
+      editMd.dataset.b !== undefined
+        ? undefined
+        : e.clientY < editMd.getBoundingClientRect().top
+          ? { kind: "start" }
+          : { kind: "end" };
+    return void (hasTextSelection() || startEdit(editMd, placement));
+  }
   const opn = tg.closest(".cmore") ? null : tg.closest<HTMLElement>("[data-open]");
   if (opn) return openPath(opn.dataset.open!);
   const row = tg.closest<HTMLElement>("tr[data-row]"); if (row?.dataset.row) return openPath(row.dataset.row);
@@ -2121,7 +2130,13 @@ document.addEventListener("keydown", (e) => {
   }
   if (t.id === "newtask") {
     const inp = t as HTMLInputElement;
-    if (e.key === "Enter" && !e.isComposing && inp.value.trim()) { e.preventDefault(); const v = inp.value.trim(); inp.value = ""; addCard(S.adding ?? 0, v); }
+    if (e.key === "Enter" && !e.isComposing && inp.value.trim()) {
+      e.preventDefault();
+      if (addingCard) return;
+      const v = inp.value.trim();
+      inp.value = "";
+      addCard(S.adding ?? 0, v);
+    }
     if (e.key === "Escape") { S.adding = null; render(); }
     return;
   }

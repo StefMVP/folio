@@ -316,9 +316,27 @@ async function desktop() {
     await page.type("Write e2e tests");
     await page.keyPress("Enter");
     const added = await until(async () => (await get("/api/board")).lanes[1].cards.some((c: any) => c.title === "Write e2e tests"));
-    const opened = await waitFor(page, `location.pathname.endsWith("/Inbox/Write%20e2e%20tests.md") && document.querySelector(".doc .md h1")?.textContent === "Write e2e tests"`);
+    const opened = await waitFor(page, `location.pathname.endsWith("/Inbox/Write%20e2e%20tests.md") && !!document.querySelector(".doc .md.editing textarea")`);
+    const edFocus = await page.evaluate(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>(".doc .md.editing textarea");
+      return {
+        focused: !!ta && document.activeElement === ta,
+        val: ta?.value ?? "",
+        caret: ta?.selectionStart ?? -1,
+        end: ta?.selectionEnd ?? -1,
+      };
+    });
+    check(
+      inp.id === "newtask" && !inp.ph && added && opened && edFocus.focused && edFocus.val === "# Write e2e tests\n\n" && edFocus.caret === edFocus.val.length && edFocus.end === edFocus.val.length,
+      `inline + adds card, opens note focused on a blank body line (${JSON.stringify(edFocus)})`,
+    );
+    // Start typing immediately without clicking into the note; Escape saves cleanly without altering the H1.
+    await page.type("Typed immediately.");
+    await page.keyPress("Escape");
+    const typedSaved = await until(async () => (await get("/api/notes/" + enc("Inbox/Write e2e tests.md"))).content.includes("# Write e2e tests\n\nTyped immediately."));
+    await waitFor(page, `document.querySelector(".doc .md h1")?.textContent === "Write e2e tests" && !document.querySelector(".doc .md.editing")`);
     const bodyBlks = await page.evaluate(() => document.querySelectorAll(".doc .md .blk").length);
-    check(inp.id === "newtask" && !inp.ph && added && opened && bodyBlks === 1, "inline + has no placeholder, adds card, opens note automatically, and does not duplicate title in body");
+    check(typedSaved && bodyBlks === 2, `typing right after Enter saves body without clicking in and without duplicating title (blocks=${bodyBlks})`);
     await clickSel(page, ".doc .md .blk");
     await waitFor(page, `!!document.querySelector(".doc .md.editing textarea")`);
     await page.evaluate(() => {
@@ -335,12 +353,18 @@ async function desktop() {
     await clickSel(page, '[data-act=addtask][data-lane="0"]');
     await page.type("watch more https://www.youtube.com/@lofi.cinema/videos");
     await page.keyPress("Enter");
-    const urlOpened = await waitFor(page, `location.pathname.startsWith("/note/Inbox/") && !!document.querySelector(".doc .md h1")`);
+    const urlOpened = await waitFor(page, `location.pathname.startsWith("/note/Inbox/") && !!document.querySelector(".doc .md.editing textarea")`);
+    const urlEd = await page.evaluate(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>(".doc .md.editing textarea");
+      return {
+        focused: !!ta && document.activeElement === ta,
+        endsWithUrlBlank: !!ta?.value.endsWith("https://www.youtube.com/@lofi.cinema/videos\n\n"),
+        caretAtEnd: !!ta && ta.selectionStart === ta.value.length,
+      };
+    });
     const urlBoardBefore = await get("/api/board");
     const urlCardBefore = urlBoardBefore.lanes[0].cards[0];
-    check(urlOpened && urlCardBefore.title !== "videos" && urlCardBefore.title_source?.state === "note_synced", `URL TODO card never truncates to "videos" (got ${JSON.stringify(urlCardBefore?.title)})`);
-    await clickSel(page, ".doc .md .blk");
-    await waitFor(page, `!!document.querySelector(".doc .md.editing textarea")`);
+    check(urlOpened && urlEd.focused && urlEd.endsWithUrlBlank && urlEd.caretAtEnd && urlCardBefore.title !== "videos" && urlCardBefore.title_source?.state === "note_synced", `URL TODO card focuses below URL and never truncates to "videos" (got ${JSON.stringify(urlCardBefore?.title)}, ed=${JSON.stringify(urlEd)})`);
     await page.evaluate(() => {
       const ta = document.querySelector<HTMLTextAreaElement>(".doc .md.editing textarea")!;
       ta.value = "# watch more youtube loficinemavideos\nhttps://www.youtube.com/@lofi.cinema/videos";
@@ -569,8 +593,20 @@ async function mobile() {
     await page.type("Mobile task");
     await page.keyPress("Enter");
     const added = await until(async () => (await get("/api/board")).lanes[0].cards.some((c: any) => c.title === "Mobile task"));
-    check(added, "mobile + adds a card inline");
+    const mobileOpened = await waitFor(page, `location.pathname.endsWith("/Inbox/Mobile%20task.md") && !!document.querySelector(".doc .md.editing textarea")`);
+    const mobileEd = await page.evaluate(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>(".doc .md.editing textarea");
+      return {
+        focused: !!ta && document.activeElement === ta,
+        val: ta?.value ?? "",
+        caret: ta?.selectionStart ?? -1,
+        doneVisible: getComputedStyle(document.querySelector(".top [data-act=doneedit]")!).display !== "none",
+      };
+    });
+    check(added && mobileOpened && mobileEd.focused && mobileEd.val === "# Mobile task\n\n" && mobileEd.caret === mobileEd.val.length && mobileEd.doneVisible, `mobile + adds card and opens focused editor (${JSON.stringify(mobileEd)})`);
     await page.keyPress("Escape");
+    const mobileReadBlks = await waitFor(page, `document.querySelectorAll(".doc .md .blk").length === 1 && !document.querySelector(".doc .md.editing")`);
+    check(mobileReadBlks, "mobile Escape without edits returns cleanly to 1-block reading view");
 
     await open(page, "/note/" + enc("Reference/Glossary.md"), ".doc .md");
     await clickSel(page, ".top [data-act=more]", 450);
